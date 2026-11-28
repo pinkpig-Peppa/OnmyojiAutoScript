@@ -1,4 +1,5 @@
 """Offline regression tests for bounded local error_learning and CLI tool."""
+from contextlib import closing
 from datetime import datetime, timedelta
 import importlib.util
 import json
@@ -91,11 +92,11 @@ class ErrorLearningTests(unittest.TestCase):
     def test_expired_experience_and_invalid_actions_not_reused(self):
         self.record_run()
         self.record_run()
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute('UPDATE experience SET created=?', (time.time() - 31 * 86400,))
         s = LearningSession(self.store, {'task': 'Orochi'})
         self.assertIsNone(s.begin('wait:target', self.image))
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute('UPDATE experience SET created=?,action=?', (time.time(), 'run arbitrary code'))
         self.assertIsNone(s.store.lookup(s.context, 'wait:target', frame_signature(self.image)))
 
@@ -106,7 +107,7 @@ class ErrorLearningTests(unittest.TestCase):
         s.begin('wait:target', self.image)
         s.page_observed('main')
         s.finish(True)
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             self.assertEqual(c.execute('SELECT success FROM experience').fetchall(), [(0,)])
 
     def test_corrupt_or_locked_database_is_nonfatal(self):
@@ -119,7 +120,7 @@ class ErrorLearningTests(unittest.TestCase):
         self.assertTrue(warnings)
         self.path.unlink()
         self.record_run()
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             c.execute('BEGIN EXCLUSIVE')
             store.record_error('{}', RuntimeError('busy'))
             c.rollback()
@@ -267,7 +268,7 @@ class ErrorLearningTests(unittest.TestCase):
             check=True,
             capture_output=True,
         )
-        with sqlite3.connect(self.path) as c:
+        with closing(sqlite3.connect(self.path)) as c, c:
             self.assertEqual(c.execute('SELECT count(*) FROM experience').fetchone()[0], 0)
 
 

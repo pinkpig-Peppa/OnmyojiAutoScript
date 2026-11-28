@@ -16,7 +16,7 @@ class ScriptTask(GameUi, PetsAssets):
         self.goto_page(page_main)
         con: PetsConfig = self.config.pets.pets_config
         # 进入
-        enter_timer = Timer(self._perf_timeout(30)).start()
+        enter_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_PET_FEAST):

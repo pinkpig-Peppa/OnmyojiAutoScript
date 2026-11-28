@@ -118,6 +118,8 @@ class TaskFlowGuard:
             self.DEFAULT_TIMEOUT,
             getattr(battle, 'battle_timeout', None),
             getattr(getattr(context, 'battle_timer', None), 'limit', None),
+            getattr(owner, 'flow_limit_seconds', None),
+            getattr(self.task, 'flow_limit_seconds', None),
         ]
         if frame.f_code.co_name == 'run':
             task_limit = _positive_seconds(getattr(owner, 'limit_time', None))

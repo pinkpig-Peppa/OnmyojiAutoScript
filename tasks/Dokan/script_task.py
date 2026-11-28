@@ -40,6 +40,8 @@ class ScriptTask(ExtendGreenMark, GameUi, SwitchSoul, DokanSceneDetector):
     team_switched: bool = False
     green_mark_done: bool = False
     switch_soul_done: bool = False
+    # 道馆单场战斗最长等待约 900 秒，不能被默认 420 秒无进展上限提前打断。
+    flow_limit_seconds = 960
 
     @cached_property
     def _attack_priorities(self) -> list:

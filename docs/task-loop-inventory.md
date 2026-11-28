@@ -9,20 +9,20 @@
 | CollectiveMissions | 10 | 7 | `run:83`, `_donate:200`, `_donate:267`, `select_mission:288`, `_soul:326`, `_feed:373`, `_feed:382` |
 | DailyTrifles | 11 | 0 | — |
 | Delegation | 5 | 0 | — |
-| DemonEncounter | 18 | 11 | `execute_boss:227`, `execute_lantern:285`, `_box:392`, `_box:398`, `_mail:442`, `_battle:482`, `_realm:505`, `_boss:524`, `_mail:454`, `_battle:490`, `_mail:458` |
+| DemonEncounter | 18 | 11 | `execute_boss:229`, `execute_lantern:287`, `_box:394`, `_box:400`, `_mail:444`, `_battle:484`, `_realm:507`, `_boss:526`, `_mail:456`, `_battle:492`, `_mail:460` |
 | DemonRetreat | 4 | 4 | `run:72`, `goto_demon_retreat:110`, `battle_wait:237`, `run_demon_battle:199` |
-| Dokan | 22 | 15 | `dokan_choose_attack_priority:466`, `goto_main:532`, `enter_dokan:578`, `find_dokan:721`, `creat_dokan:759`, `quit_battle:893`, `click_until_smt_disappear:1002`, `goto_dokan_scene:554`, `find_all_element:793`, `find_challengeable:652`, `find_challengeable:713`, `detect_safe_area:64`, `detect_safe_area:66`, `detect_safe_area:69`, `detect_safe_area:71` |
+| Dokan | 22 | 15 | `dokan_choose_attack_priority:468`, `goto_main:534`, `enter_dokan:580`, `find_dokan:723`, `creat_dokan:761`, `quit_battle:895`, `click_until_smt_disappear:1004`, `goto_dokan_scene:556`, `find_all_element:795`, `find_challengeable:654`, `find_challengeable:715`, `detect_safe_area:64`, `detect_safe_area:66`, `detect_safe_area:69`, `detect_safe_area:71` |
 | Duel | 6 | 3 | `run:44`, `enter_battle:116`, `duel_exit_battle:207` |
 | DyeTrials | 2 | 0 | — |
 | EternitySea | 11 | 6 | `run_leader:68`, `run_member:211`, `_enter_eternity_sea:283`, `run_alone:249`, `check_lock:315`, `check_lock:322` |
 | EvoZone | 10 | 6 | `evozone_enter:87`, `run_leader:139`, `run_alone:319`, `check_lock:112`, `check_lock:119`, `run_alone:309` |
-| ExperienceYoukai | 3 | 2 | `run:45`, `battle_wait:84` |
+| ExperienceYoukai | 3 | 2 | `run:46`, `battle_wait:88` |
 | Exploration | 21 | 17 | `:506`, `open_expect_level:150`, `enter_settings_and_do_operations:204`, `add_shiki:247`, `add_shiki:258`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
 | FallenSun | 10 | 7 | `fallen_sun_enter:66`, `run_leader:114`, `run_member:231`, `run_alone:286`, `check_lock:91`, `check_lock:98`, `run_alone:276` |
 | FindJade | 0 | 0 | — |
 | FloatParade | 2 | 0 | — |
 | FrogBoss | 6 | 3 | `read_record_rows:15`, `run:93`, `run:119` |
-| GoldYoukai | 3 | 2 | `run:45`, `battle_wait:85` |
+| GoldYoukai | 3 | 2 | `run:46`, `battle_wait:89` |
 | GoryouRealm | 3 | 2 | `run:37`, `run:63` |
 | GotoMain | 0 | 0 | — |
 | GuildActivityMonitor | 1 | 0 | — |
@@ -36,7 +36,7 @@
 | MemoryScrolls | 3 | 3 | `goto_scroll:80`, `goto_memoryscrolls_main:30`, `goto_memoryscrolls_main:54` |
 | MetaDemon | 6 | 0 | — |
 | MysteryShop | 7 | 7 | `run:33`, `next_one:71`, `next_one:61`, `run_shop:90`, `run_shop:95`, `run_shop:99`, `run_shop:103` |
-| Nian | 3 | 2 | `run:45`, `run:103` |
+| Nian | 3 | 2 | `run:47`, `run:105` |
 | Orochi | 15 | 11 | `run_leader:135`, `run_member:249`, `run_alone:304`, `battle_wait:420`, `check_lock:101`, `check_lock:108`, `run_alone:294`, `run_wild:324`, `run_wild:366`, `battle_wait:434`, `battle_wait:450` |
 | OtherWorldTwilight | 4 | 1 | `run_member:140` |
 | Pets | 2 | 0 | — |
@@ -49,7 +49,7 @@
 | SixRealms | 29 | 27 | `buy_skill_101:15`, `run_l101:74`, `run_l101:94`, `run_l102:11`, `imitate:42`, `run_l102:22`, `imitate:55`, `battle_l103:31`, `run_103:14`, `run_l104:10`, `run_l105:14`, `run_l105:23`, `activate_store:179`, `_run_moon_sea:43`, `one:58`, `_continue:98`, `_start:110`, `_start:121`, `_start:130`, `_start:155`, `island_name:165`, `boss_team_lock:180`, `boss_battle:193`, `select_shikigami_and_confirm:229`, `island_battle:34`, `select_skill:111`, `run:45` |
 | Sougenbi | 5 | 4 | `run:45`, `run:72`, `run:105`, `run:96` |
 | SoulsTidy | 7 | 0 | — |
-| Tako | 3 | 2 | `battle_wait:106`, `battle_wait:111` |
+| Tako | 3 | 2 | `battle_wait:107`, `battle_wait:112` |
 | TalismanPass | 2 | 0 | — |
 | TrueOrochi | 6 | 4 | `run_true_orochi_battle:108`, `run_true_orochi_battle:119`, `run_true_orochi_battle:132`, `run_true_orochi_battle:156` |
 | WantedQuests | 12 | 7 | `explore:37`, `explore:44`, `trace_one:227`, `execute_mission:309`, `challenge:361`, `all_cooperation_invite:482`, `cooperation_invite:528` |

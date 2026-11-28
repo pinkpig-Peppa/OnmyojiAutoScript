@@ -34,6 +34,8 @@ class LanternClass(Enum):
 
 class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     conf: DemonEncounter = None
+    # 逢魔 boss 集结/等待窗口最长 480 秒，给任务流守卫留足预算。
+    flow_limit_seconds = 540
 
     def run(self):
         self.conf = self.config.demon_encounter

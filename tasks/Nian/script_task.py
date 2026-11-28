@@ -20,6 +20,8 @@ from module.base.timer import Timer
 
 
 class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, NianAssets):
+    # 匹配最长等待 480 秒，给任务流守卫留足预算。
+    flow_limit_seconds = 540
 
     def run(self) -> None:
         def cd_exit(cd: timedelta=False):

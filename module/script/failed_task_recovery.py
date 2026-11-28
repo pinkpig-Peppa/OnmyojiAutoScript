@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from module.exception import TaskRecoveryFailed
+from module.logger import logger
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main
 
@@ -137,12 +138,28 @@ def write_switch(config_name: str, state: dict) -> None:
 def read_switch(config_name: str) -> dict | None:
     path = switch_checkpoint(config_name)
     if path.exists():
-        state = json.loads(path.read_text('utf-8'))
-        if state.get('task') == '' and state.get('home_verified') is True:
-            return None
-        if not isinstance(state.get('task'), str) or not state['task']:
-            raise TaskRecoveryFailed('Invalid failed-task switch checkpoint')
-        return state
+        try:
+            state = json.loads(path.read_text('utf-8'))
+        except (OSError, ValueError):
+            state = None
+        if not isinstance(state, dict):
+            logger.warning(f'Invalid failed-task switch checkpoint {path}; reset it')
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            state = None
+        else:
+            if state.get('task') == '' and state.get('home_verified') is True:
+                return None
+            if not isinstance(state.get('task'), str) or not state['task']:
+                logger.warning(f'Invalid failed-task switch checkpoint {path}; reset it')
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                return state
     pages = list(path.parent.glob('*.page.json'))
     if pages:
         logfile = Path('log') / f'{datetime.now():%Y-%m-%d}_{config_name}.txt'

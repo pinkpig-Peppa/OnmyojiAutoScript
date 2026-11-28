@@ -21,7 +21,7 @@ class ScriptTask(RightActivity, FloatParadeAssets, TalismanPassAssets):
         con: FloatParadeConfig = self.config.float_parade.float_parade
         self.enter(self.I_FP_ACCESS)
         logger.info('Enter float parade')
-        enter_timer = Timer(self._perf_timeout(30)).start()
+        enter_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_FP_UPGRADE):

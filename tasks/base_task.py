@@ -91,6 +91,13 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         performance = getattr(self.device, 'performance', None)
         return performance.timeout(seconds) if performance is not None else seconds
 
+    # 通用 UI 跳转/弹窗的超时下限，避免慢模拟器上 15–25 秒的硬超时误判失败。
+    UI_TRANSITION_TIMEOUT = 30.0
+
+    def _ui_transition_timeout(self, seconds: float) -> float:
+        """UI 跳转类等待：保留任务声明的预算，但不低于稳定下限，并按设备性能缩放。"""
+        return self._perf_timeout(max(self.UI_TRANSITION_TIMEOUT, float(seconds)))
+
     def _default_wait_timeout(self) -> float:
         """Bound implicit waits without shortening a configured long battle or gathering."""
         from math import isfinite
@@ -100,6 +107,7 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             420,
             getattr(global_battle, 'battle_timeout', None),
             getattr(getattr(context, 'battle_timer', None), 'limit', None),
+            getattr(self, 'flow_limit_seconds', None),
         )
         limits = []
         for value in candidates:

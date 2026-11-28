@@ -53,7 +53,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         # 点击勋章的挑战 和挑战
         time.sleep(0.2)
         is_click = False
-        medal_timer = Timer(self._perf_timeout(35)).start()
+        medal_timer = Timer(self._ui_transition_timeout(35)).start()
         while 1:
             self.screenshot()
 
@@ -63,7 +63,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 raise TaskRecoveryFailed('RealmRaid select medal timeout')
 
             if self.appear_then_click(self.I_SOUL_RAID, interval=1.5):
-                soul_timer = Timer(self._perf_timeout(15)).start()
+                soul_timer = Timer(self._ui_transition_timeout(15)).start()
                 while 1:
                     self.screenshot()
                     if self.appear_then_click(self.I_SOUL_RAID, interval=1.5):
@@ -83,7 +83,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
 
         # 点击挑战
         self.wait_until_appear(self.I_FIRE)
-        fire_timer = Timer(self._perf_timeout(20)).start()
+        fire_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if fire_timer.reached():
@@ -144,7 +144,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         self.screenshot()
         if self.appear(self.I_FROG_RAID):
             logger.info(f'Click {self.I_FROG_RAID.name}')
-            frog_timer = Timer(self._perf_timeout(15)).start()
+            frog_timer = Timer(self._ui_transition_timeout(15)).start()
             while 1:
                 self.screenshot()
                 if not self.appear(self.I_FROG_RAID) or frog_timer.reached():
@@ -265,7 +265,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         :param lock_team_enable:
         :return:
         """
-        lock_timer = Timer(self._perf_timeout(15)).start()
+        lock_timer = Timer(self._ui_transition_timeout(15)).start()
         if lock_team_enable:
             while 1:
                 self.screenshot()
@@ -442,7 +442,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         # 识别突破卷区域，如果识别到了且其中含有文字，即有聊天框遮挡则进入循环，等待三胜奖励出现并点击，循环退出条件为识别到票（即*/*的形式）
         if text != "":
             if re.search(r'[\u4e00-\u9fff]', text):
-                reward_timer = Timer(self._perf_timeout(15)).start()
+                reward_timer = Timer(self._ui_transition_timeout(15)).start()
                 while 1:
                     self.screenshot()
                     result = self.O_TEXT.ocr(self.device.image)
@@ -478,7 +478,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         if not self.appear(self.I_FRESH):
             logger.info(f'No find refresh button and it is in CD')
             return False
-        fresh_timer = Timer(self._perf_timeout(15)).start()
+        fresh_timer = Timer(self._ui_transition_timeout(15)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_UI_CONFIRM):
@@ -487,7 +487,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 return False
             if self.appear_then_click(self.I_FRESH, interval=1):
                 continue
-        confirm_timer = Timer(self._perf_timeout(15)).start()
+        confirm_timer = Timer(self._ui_transition_timeout(15)).start()
         while 1:
             self.screenshot()
             if not self.appear(self.I_UI_CONFIRM):
@@ -530,7 +530,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         click = self.partition[order - 1]
         
         # 进攻循环
-        attack_timer = Timer(self._perf_timeout(30)).start()
+        attack_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if attack_timer.reached():

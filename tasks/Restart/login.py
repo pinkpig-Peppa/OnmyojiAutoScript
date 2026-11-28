@@ -124,7 +124,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 continue
             # 绑定手机号弹窗
             if self.appear_then_click(self.I_LOGIN_LOGIN_GOTO_BIND_PHONE):
-                bind_timer = Timer(self._perf_timeout(15)).start()
+                bind_timer = Timer(self._ui_transition_timeout(15)).start()
                 while 1:
                     self.screenshot()
                     if self.appear_then_click(self.I_UI_CANCEL_SAMLL) or bind_timer.reached():
@@ -143,7 +143,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             # 点击屏幕进入游戏
             if self.appear(self.I_LOGIN_SPECIFIC_SERVE, interval=0.6) \
                     and self.ocr_appear_click(self.O_LOGIN_SPECIFIC_SERVE, interval=0.6):
-                svr_timer = Timer(self._perf_timeout(20)).start()
+                svr_timer = Timer(self._ui_transition_timeout(20)).start()
                 while True:
                     self.screenshot()
                     if svr_timer.reached():
@@ -340,7 +340,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             if not self.appear(self.I_READ_ALL_MAIL):
                 return False
         logger.info('Harvest mail')
-        mail_open_timer = Timer(self._perf_timeout(20)).start()
+        mail_open_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_READ_ALL_MAIL):

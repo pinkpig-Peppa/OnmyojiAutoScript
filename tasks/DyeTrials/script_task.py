@@ -40,7 +40,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, DyeTrialsAssets):
         raise TaskEnd('DyeTrials')
 
     def get_all(self):
-        enter_timer = Timer(self._perf_timeout(30)).start()
+        enter_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_FP_CHALLENGE):

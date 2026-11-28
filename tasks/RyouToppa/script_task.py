@@ -101,7 +101,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         ryou_toppa_success_penetration = False
         ryou_toppa_admin_flag = False
         # 点击突破
-        enter_timer = Timer(self._perf_timeout(30)).start()
+        enter_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if enter_timer.reached():
@@ -213,7 +213,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         """
         from module.exception import TaskRecoveryFailed
         # 点击寮突
-        select_timer = Timer(self._perf_timeout(20)).start()
+        select_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if select_timer.reached():
@@ -223,7 +223,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         logger.info(f'Click {self.I_SELECT_RYOU_BUTTON.name}')
 
         # 选择第一个寮
-        first_timer = Timer(self._perf_timeout(20)).start()
+        first_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if first_timer.reached():
@@ -233,7 +233,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         logger.info(f'Click {self.C_SELECT_FIRST_RYOU.name}')
 
         # 点击开始突入
-        start_timer = Timer(self._perf_timeout(25)).start()
+        start_timer = Timer(self._ui_transition_timeout(25)).start()
         while 1:
             self.screenshot()
             if start_timer.reached():

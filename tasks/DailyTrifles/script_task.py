@@ -124,7 +124,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
             self.S_RANDOM_SWIPE_2.name = 'S_RANDOM_SWIPE'
             self.S_RANDOM_SWIPE_3.name = 'S_RANDOM_SWIPE'
             self.S_RANDOM_SWIPE_4.name = 'S_RANDOM_SWIPE'
-            ticket_timer = Timer(self._perf_timeout(30)).start()
+            ticket_timer = Timer(self._ui_transition_timeout(30)).start()
             while 1:
                 self.screenshot()
                 if self.appear(self.I_RECALL_ONE_TICKET):
@@ -137,7 +137,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
             # 画一张票
             sleep(1)
-            draw_timer = Timer(self._perf_timeout(45)).start()
+            draw_timer = Timer(self._ui_transition_timeout(45)).start()
             while 1:
                 self.screenshot()
                 if self.appear(self.I_RECALL_SM_CONFIRM, interval=0.6):
@@ -162,7 +162,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
     def run_luck_msg(self):
         self.goto_page(page_friends)
-        enter_timer = Timer(self._perf_timeout(20)).start()
+        enter_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_LUCK_TITLE):
@@ -195,7 +195,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
 
     def run_friend_love(self):
         self.goto_page(page_friends)
-        love_timer = Timer(self._perf_timeout(20)).start()
+        love_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_L_LOVE):
@@ -242,7 +242,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         self.goto_page(page_store_gift_room)
 
         cnt = 0
-        sign_timer = Timer(self._perf_timeout(20)).start()
+        sign_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_GIFT_SIGN) or cnt >= 4 or sign_timer.reached():
@@ -263,7 +263,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
     def run_buy_sushi(self):
 
         # 进入Special
-        special_timer = Timer(self._perf_timeout(25)).start()
+        special_timer = Timer(self._ui_transition_timeout(25)).start()
         while 1:
             from tasks.RichMan.assets import RichManAssets
             self.screenshot()
