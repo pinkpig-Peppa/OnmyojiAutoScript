@@ -23,35 +23,61 @@ class TaskCompletionGate:
         self.not_before = None
         self.recovery_not_before = {}
         if self.path.exists():
-            data = json.loads(self.path.read_text(encoding='utf-8'))
-            self.task = data.get('task', '')
-            if not isinstance(self.task, str):
-                raise ValueError('Invalid unfinished task checkpoint')
-            self.released = data.get('released', {})
-            if not isinstance(self.released, dict):
-                raise ValueError('Invalid task release ledger')
-            for task, released_at in self.released.items():
-                if task not in ('GoldYoukai', 'ExperienceYoukai') or not isinstance(released_at, str):
-                    raise ValueError('Invalid task release receipt')
-                if datetime.fromisoformat(released_at).tzinfo is not None:
-                    raise ValueError('Invalid task release clock')
-            not_before = data.get('not_before')
-            if not_before is not None:
-                if not self.task or not isinstance(not_before, str):
-                    raise ValueError('Invalid unfinished task retry clock')
-                self.not_before = datetime.fromisoformat(not_before)
-                if self.not_before.tzinfo is not None:
-                    raise ValueError('Invalid unfinished task retry clock')
-            recovery = data.get('recovery_not_before', {})
-            if not isinstance(recovery, dict):
-                raise ValueError('Invalid task recovery retry ledger')
-            for task, not_before in recovery.items():
-                if task not in ('Restart', 'GotoMain') or not isinstance(not_before, str):
-                    raise ValueError('Invalid task recovery retry clock')
-                retry_at = datetime.fromisoformat(not_before)
-                if retry_at.tzinfo is not None:
-                    raise ValueError('Invalid task recovery retry clock')
-                self.recovery_not_before[task] = retry_at
+            try:
+                self._load()
+            except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                # 损坏的检查点不应阻断整个调度器：丢弃并从干净状态继续。
+                logger.warning(f'Invalid unfinished task checkpoint {self.path}; reset it')
+                self._reset()
+                try:
+                    self.path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _reset(self) -> None:
+        self.task = ''
+        self.released = {}
+        self.not_before = None
+        self.recovery_not_before = {}
+
+    def _load(self) -> None:
+        data = json.loads(self.path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict):
+            raise ValueError('Invalid unfinished task checkpoint')
+        task = data.get('task', '')
+        if not isinstance(task, str):
+            raise ValueError('Invalid unfinished task checkpoint')
+        released = data.get('released', {})
+        if not isinstance(released, dict):
+            raise ValueError('Invalid task release ledger')
+        for name, released_at in released.items():
+            if name not in ('GoldYoukai', 'ExperienceYoukai') or not isinstance(released_at, str):
+                raise ValueError('Invalid task release receipt')
+            if datetime.fromisoformat(released_at).tzinfo is not None:
+                raise ValueError('Invalid task release clock')
+        not_before_at = None
+        not_before = data.get('not_before')
+        if not_before is not None:
+            if not task or not isinstance(not_before, str):
+                raise ValueError('Invalid unfinished task retry clock')
+            not_before_at = datetime.fromisoformat(not_before)
+            if not_before_at.tzinfo is not None:
+                raise ValueError('Invalid unfinished task retry clock')
+        recovery = data.get('recovery_not_before', {})
+        if not isinstance(recovery, dict):
+            raise ValueError('Invalid task recovery retry ledger')
+        parsed_recovery = {}
+        for name, retry in recovery.items():
+            if name not in ('Restart', 'GotoMain') or not isinstance(retry, str):
+                raise ValueError('Invalid task recovery retry clock')
+            retry_at = datetime.fromisoformat(retry)
+            if retry_at.tzinfo is not None:
+                raise ValueError('Invalid task recovery retry clock')
+            parsed_recovery[name] = retry_at
+        self.task = task
+        self.released = released
+        self.not_before = not_before_at
+        self.recovery_not_before = parsed_recovery
 
     def _write(self, task, released, not_before=None, recovery_not_before=None):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -141,6 +167,13 @@ class TaskCompletionGate:
         self.released = released
         self.not_before = None
 
+    def _fallback(self, config):
+        selected = config.get_next()
+        recovery_wait = self.recovery_not_before.get(selected.command)
+        if recovery_wait is not None:
+            selected.next_run = max(selected.next_run, recovery_wait)
+        return selected
+
     def select(self, config):
         if self.task:
             # GUI schedule data needs this timestamp when get_next is bypassed.
@@ -152,6 +185,15 @@ class TaskCompletionGate:
                 self.release()
             else:
                 selected = Function(key, _dump_model(task_model))
+                model_next_run = selected.next_run
+                # 用户手动把 next_run 改到检查点之前（例如“立即运行”）时解除检查点。
+                if self.not_before is not None and model_next_run < self.not_before:
+                    logger.info(
+                        f'Unfinished task `{self.task}` was scheduled earlier than its checkpoint; '
+                        'treat as manual override and release it'
+                    )
+                    self.release()
+                    return self._fallback(config)
                 if self.not_before is not None:
                     selected.next_run = max(selected.next_run, self.not_before)
                 now = datetime.now()
@@ -162,10 +204,17 @@ class TaskCompletionGate:
                     recovery_wait = self.recovery_not_before.get('Restart')
                     if recovery_wait is None or recovery_wait <= now:
                         return restart_fn
-                logger.info(f'Unfinished task `{selected.command}` remains scheduled for {selected.next_run}')
-                return selected
-        selected = config.get_next()
-        recovery_wait = self.recovery_not_before.get(selected.command)
-        if recovery_wait is not None:
-            selected.next_run = max(selected.next_run, recovery_wait)
-        return selected
+                if selected.next_run <= now:
+                    logger.info(f'Unfinished task `{selected.command}` remains scheduled for {selected.next_run}')
+                    return selected
+                # 未完成任务仍在等待重试窗口：允许其他已到期任务先运行，而不是让整个实例空转。
+                candidate = self._fallback(config)
+                if candidate.command == self.task:
+                    logger.info(f'Unfinished task `{selected.command}` remains scheduled for {selected.next_run}')
+                else:
+                    logger.info(
+                        f'Unfinished task `{selected.command}` waits until {selected.next_run}; '
+                        f'run `{candidate.command}` meanwhile'
+                    )
+                return candidate
+        return self._fallback(config)

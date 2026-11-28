@@ -44,7 +44,7 @@ class ScriptTask(GameUi, DelegationAssets):
         :return:
         """
         def ui_click(click, stop):
-            click_timer = Timer(self._perf_timeout(20)).start()
+            click_timer = Timer(self._ui_transition_timeout(20)).start()
             while 1:
                 self.screenshot()
                 if self.appear(stop):

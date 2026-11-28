@@ -167,6 +167,36 @@ class TaskFlowGuardTests(unittest.TestCase):
                 )
                 outer["outer_run"](device, lambda: now.__setitem__(0, now[0] + 300.0))
 
+    def test_flow_limit_seconds_extends_no_progress_budget(self):
+        now = [0.0]
+        device = _StubDevice()
+        task = SimpleNamespace(current_count=0, config=None, flow_limit_seconds=520)
+
+        ns = {}
+        exec(
+            compile(
+                "def flow_loop(device, bump, delays):\n"
+                "    for delay in delays:\n"
+                "        bump(delay)\n"
+                "        device.screenshot()\n",
+                "e:/Antigravity date/OnmyojiAutoScript/tasks/FakeTask/script_task.py",
+                "exec",
+            ),
+            ns,
+        )
+
+        seen = []
+
+        def bump(delay):
+            seen.append(delay)
+            now[0] += delay
+
+        with self.assertRaises(TaskRecoveryFailed):
+            with TaskFlowGuard(task, device, clock=lambda: now[0], command='FakeTask'):
+                # 500s < flow_limit 520s 不应中断；再前进 60s 超过预算才中断。
+                ns["flow_loop"](device, bump, [0, 500, 60])
+        self.assertEqual(seen, [0, 500, 60])
+
     def test_disabled_guard_does_not_raise(self):
         now = [0.0]
         device = _StubDevice()
@@ -223,7 +253,7 @@ class TaskCompletionGateTests(unittest.TestCase):
             self.assertEqual(reloaded.task, '')
             self.assertFalse(gate_path.exists())
 
-    def test_select_enforces_not_before_and_releases_disabled_task(self):
+    def test_select_lets_other_due_tasks_run_while_unfinished_task_waits(self):
         with tempfile.TemporaryDirectory() as tmp:
             gate_path = Path(tmp) / 'oas1.json'
             gate = TaskCompletionGate(gate_path)
@@ -231,11 +261,50 @@ class TaskCompletionGateTests(unittest.TestCase):
             gate.defer('Orochi', future)
 
             orochi_model = SimpleNamespace(
-                scheduler=SimpleNamespace(enable=True, next_run=datetime(2020, 1, 1, 0, 0, 0), priority=5),
-                model_dump=lambda: {
-                    'scheduler': {'enable': True, 'next_run': datetime(2020, 1, 1, 0, 0, 0), 'priority': 5}
-                },
+                scheduler=SimpleNamespace(enable=True, next_run=future, priority=5),
             )
+            orochi_model.model_dump = lambda: {
+                'scheduler': {
+                    'enable': orochi_model.scheduler.enable,
+                    'next_run': orochi_model.scheduler.next_run,
+                    'priority': 5,
+                }
+            }
+            fake_config = SimpleNamespace(
+                model=SimpleNamespace(orochi=orochi_model, restart=None),
+                update_scheduler=lambda: None,
+                get_next=lambda: Function('exploration', {
+                    'scheduler': {'enable': True, 'next_run': datetime(2020, 1, 1), 'priority': 5}
+                }),
+            )
+            # 未完成任务还在等待重试窗口时，不应让整个实例空转，其他到期任务可以运行。
+            selected = gate.select(fake_config)
+            self.assertEqual(selected.command, 'Exploration')
+            self.assertEqual(gate.task, 'Orochi')
+
+            # 手动把 next_run 改到检查点之前（例如“立即运行”）应解除检查点。
+            orochi_model.scheduler.next_run = future - timedelta(hours=1)
+            selected2 = gate.select(fake_config)
+            self.assertEqual(selected2.command, 'Exploration')
+            self.assertEqual(gate.task, '')
+
+    def test_select_prefers_unfinished_task_when_due_and_releases_disabled(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate_path = Path(tmp) / 'oas1.json'
+            gate = TaskCompletionGate(gate_path)
+            past = datetime.now().replace(microsecond=0) - timedelta(seconds=1)
+            gate.defer('Orochi', past)
+
+            orochi_model = SimpleNamespace(
+                scheduler=SimpleNamespace(enable=True, next_run=past, priority=5),
+            )
+            orochi_model.model_dump = lambda: {
+                'scheduler': {
+                    'enable': orochi_model.scheduler.enable,
+                    'next_run': orochi_model.scheduler.next_run,
+                    'priority': 5,
+                }
+            }
             fake_config = SimpleNamespace(
                 model=SimpleNamespace(orochi=orochi_model, restart=None),
                 update_scheduler=lambda: None,
@@ -245,13 +314,20 @@ class TaskCompletionGateTests(unittest.TestCase):
             )
             selected = gate.select(fake_config)
             self.assertEqual(selected.command, 'Orochi')
-            self.assertEqual(selected.next_run, future)
 
             # Disabling pinned task releases checkpoint and falls back to config.get_next().
             orochi_model.scheduler.enable = False
             selected2 = gate.select(fake_config)
             self.assertEqual(selected2.command, 'Exploration')
             self.assertEqual(gate.task, '')
+
+    def test_corrupt_completion_checkpoint_is_reset_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gate_path = Path(tmp) / 'oas1.json'
+            gate_path.write_text('{not-json', encoding='utf-8')
+            gate = TaskCompletionGate(gate_path)
+            self.assertEqual(gate.task, '')
+            self.assertFalse(gate_path.exists())
 
     def test_script_defer_failed_task_isolates_gotomain(self):
         with tempfile.TemporaryDirectory() as tmp:

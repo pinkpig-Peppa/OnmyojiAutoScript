@@ -87,7 +87,7 @@ class ScriptTask(RightActivity, Battle, GeneralBattle, SwitchSoul, Star56):
                                          self.config.meta_demon.switch_soul.team_name)
 
         self.enter(self.I_RIGHT_ENTER)
-        enter_timer = Timer(self._perf_timeout(35)).start()
+        enter_timer = Timer(self._ui_transition_timeout(35)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_FIND_DEMON) or self.appear(self.I_BATTLE_DEMON):
@@ -237,7 +237,7 @@ class ScriptTask(RightActivity, Battle, GeneralBattle, SwitchSoul, Star56):
         @return:
         """
         logger.info('Find demon')
-        summon_timer = Timer(self._perf_timeout(30)).start()
+        summon_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_BATTLE_DEMON) and not self.appear(self.I_BOSS_EMPTY):
@@ -250,7 +250,7 @@ class ScriptTask(RightActivity, Battle, GeneralBattle, SwitchSoul, Star56):
         self.screenshot()
         if self.is_star56():
             logger.info('Star 5 or 6 demon found')
-            name_timer = Timer(self._perf_timeout(8)).start()
+            name_timer = Timer(self._ui_transition_timeout(8)).start()
             while 1:
                 sleep(0.4)
                 self.screenshot()
@@ -312,7 +312,7 @@ class ScriptTask(RightActivity, Battle, GeneralBattle, SwitchSoul, Star56):
         if not self.appear(self.I_MD_WIN):
             return HookSignal.CONTINUE
         logger.info('Win battle')
-        win_timer = Timer(self._perf_timeout(20)).start()
+        win_timer = Timer(self._ui_transition_timeout(20)).start()
         while 1:
             self.screenshot()
             if not self.appear(self.I_MD_WIN) or win_timer.reached():

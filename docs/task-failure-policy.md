@@ -5,13 +5,13 @@ GUI 的「执行任务失败后设定」（`scheduler.failure_interval`）决定
 ## 1. 失败调度与检查点隔离
 
 - **业务失败间隔守恒**：任务真实失败时，从失败结束时刻起按该任务的 `scheduler.failure_interval`（`server=False`）计算 `retry_at`，不再被服务器刷新时间、旧任务启动时间或固定短间隔覆盖。
-- **未完成任务检查点（`TaskCompletionGate`）**：在 `log/task_retry/<config>.json` 中持久化未完成业务任务的 `not_before`。配置热重载、后台重启或其他任务触发均不会提前已推迟的重试时间；检查点仅在该任务完成或被用户在配置中关闭时释放。
+- **未完成任务检查点（`TaskCompletionGate`）**：在 `log/task_retry/<config>.json` 中持久化未完成业务任务的 `not_before`。配置热重载、后台重启或其他任务触发均不会提前已推迟的重试时间；但未完成任务处于等待窗口时，其他已到期任务仍可正常调度，只有该任务到期后才优先重试。检查点仅在该任务完成、被用户在配置中关闭或手动把 `next_run` 提前（如“立即运行”）时释放。损坏的检查点会自动重置，不阻断调度。
 - **环境恢复隔离**：`GotoMain` 采用独立的 5 分钟短退避周期；`Restart` 与 `GotoMain` 的重试下限记录在 `recovery_not_before` 中，绝不覆盖当前固定的未完成业务任务名称。
 - **防风控与多实例协同**：`TaskCompletionGate` 选出候选任务后，仍依次遵守 `AntiBanGuard` 作息唤醒窗口与 `InstanceGuard` 跨进程排队令牌。
 
 ## 2. 全局与公共层流程上限
 
-- **任务流守卫（`TaskFlowGuard`）**：所有经 `Device.screenshot()` 的 `/tasks/` 调用栈受双层时间上限保护——默认无进展上限 `420s`、硬上限 `1800s`。普通点击、动画或清空检测记录均不续期；仅经确认的页面进展可续期无进展预算，仅战斗计数推进可重置硬上限（已配置更长 `battle_timeout` 或等待窗口的任务自动按配置放宽）。调试模式调用 `disable_stuck_detection()` 时同步暂停该守卫。
+- **任务流守卫（`TaskFlowGuard`）**：所有经 `Device.screenshot()` 的 `/tasks/` 调用栈受双层时间上限保护——默认无进展上限 `420s`、硬上限 `1800s`。普通点击、动画或清空检测记录均不续期；仅经确认的页面进展可续期无进展预算，仅战斗计数推进可重置硬上限。可在 `GlobalGame.Battle.battle_timeout` 配置更长的等待（或无进展上限），Nian/DemonEncounter/Dokan 等任务还声明了各自的 `flow_limit_seconds` 预算。调试模式调用 `disable_stuck_detection()` 时同步暂停该守卫。
 - **导航累计有界预算（`_NavigationBudget`）**：`GameUi.goto_page` 默认限制累计 `max_steps=64`、`total_timeout=180s`、`max_recoveries=2`、`max_polls=256`；页面来回切换与未知页恢复均**不重置**总预算。
 - **公共等待与弹窗动作有界化（`BaseTask`）**：
   - `wait_until_appear`、`wait_until_disappear`、`wait_animate_stable` 未显式传入超时时默认受 `_default_wait_timeout()`（至少 `420s`，不短于配置的战斗超时）约束，超时抛出 `TaskRecoveryFailed`；显式传入超时参数时保持返回 `False` 的布尔语义。

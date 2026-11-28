@@ -23,8 +23,20 @@ class TeamFlow(BaseModel):
     password: str = Field(default='', description='password_help')
 
 
+class Battle(BaseModel):
+    battle_timeout: int = Field(
+        default=420,
+        ge=420,
+        le=7200,
+        title='战斗/长等待上限(秒)',
+        description='任务流守卫在“无确认进展”时的最长等待，默认 420 秒。'
+                    '长战斗或长匹配场景可调高，例如 900；仍受硬上限约束。',
+    )
+
+
 class GlobalGame(BaseModel):
     emergency: Emergency = Field(default_factory=Emergency)
     costume_config: CostumeConfig = Field(default_factory=CostumeConfig)
     team_flow: TeamFlow = Field(default_factory=TeamFlow)
+    battle: Battle = Field(default_factory=Battle)
 

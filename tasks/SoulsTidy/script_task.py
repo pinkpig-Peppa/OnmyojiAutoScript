@@ -32,7 +32,7 @@ class ScriptTask(GameUi, SoulsTidyAssets):
         进入到御魂的主界面
         :return:
         """
-        enter_timer = Timer(self._perf_timeout(30)).start()
+        enter_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_ST_GREED) and self.appear(self.I_ST_TIDY):
@@ -85,7 +85,7 @@ class ScriptTask(GameUi, SoulsTidyAssets):
                     continue
             logger.info('Feed greed ghost done')
         # 关闭贪吃鬼, 进入奉纳
-        bongna_timer = Timer(self._perf_timeout(30)).start()
+        bongna_timer = Timer(self._ui_transition_timeout(30)).start()
         while 1:
             self.screenshot()
             if self.appear(self.I_ST_CAT):
@@ -110,7 +110,7 @@ class ScriptTask(GameUi, SoulsTidyAssets):
             """
             logger.hr('Enter bongna')
             # 确保已弃置界面
-            abandoned_timer = Timer(self._perf_timeout(20)).start()
+            abandoned_timer = Timer(self._ui_transition_timeout(20)).start()
             while 1:
                 self.screenshot()
                 if self.appear(self.I_ST_ABANDONED_SELECTED):
@@ -119,7 +119,7 @@ class ScriptTask(GameUi, SoulsTidyAssets):
                     raise TaskRecoveryFailed('SoulsTidy select abandoned tab timeout')
                 self.click(self.I_ST_ABANDONED_SELECTED, interval=1.5)
             # 确保是按照等级来排序的
-            sort_timer = Timer(self._perf_timeout(25)).start()
+            sort_timer = Timer(self._ui_transition_timeout(25)).start()
             while 1:
                 self.screenshot()
                 if self.ocr_appear(self.O_ST_SORT_LEVEL_1):
@@ -177,7 +177,7 @@ class ScriptTask(GameUi, SoulsTidyAssets):
                     logger.warning('Donate button not appear, skip')
                     continue
                 # 点击奉纳 及收取奖励
-                claim_timer = Timer(self._perf_timeout(30)).start()
+                claim_timer = Timer(self._ui_transition_timeout(30)).start()
                 while 1:
                     self.screenshot()
                     if claim_timer.reached():
@@ -208,6 +208,9 @@ class ScriptTask(GameUi, SoulsTidyAssets):
                     if not self.appear(self.I_ST_GOLD):
                         break
                 logger.info('Donate one')
+                confirm = getattr(self.device, 'confirm_task_round_progress', None)
+                if callable(confirm):
+                    confirm()
 
         logger.info('Bongna done')
 

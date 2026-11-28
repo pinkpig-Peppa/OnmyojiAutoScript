@@ -27,6 +27,12 @@ def changed(first, second):
     return float(np.mean(np.abs(first.astype(np.int16) - second.astype(np.int16)) > 30)) > .08
 
 
+def _settle_budget(device, seconds: float) -> float:
+    """Slow/low-spec devices get proportionally longer verification windows."""
+    performance = getattr(device, 'performance', None)
+    return performance.timeout(seconds) if performance is not None else seconds
+
+
 def before_click(device, x, y, name):
     """A failed input may not be replayed just because its interval expired."""
     image = getattr(device, 'image', None)
@@ -51,7 +57,7 @@ def before_click(device, x, y, name):
     if (previous and previous['name'] == name and not previous['changed']
             and abs(previous['x'] - x) < 95 and abs(previous['y'] - y) < 65):
         current = signature(device.image, previous['x'], previous['y'])
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + _settle_budget(device, 8)
         while not changed(previous['before'], current):
             if time.monotonic() >= deadline:
                 raise ClickResponseUnchanged(f'Click state unchanged; repeat blocked: {name}')
@@ -63,7 +69,7 @@ def before_click(device, x, y, name):
 
 def after_click(device, x, y, name, before):
     """Two fresh observations; semantic stability is checked by the task's rules."""
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + _settle_budget(device, 8)
     generation = getattr(device, '_escape_generation', 0)
     previous = None
     time.sleep(.25)

@@ -675,7 +675,12 @@ class Script:
         if not isinstance(profile, str) or not profile or command in ('Restart', 'GotoMain'):
             return True, False
         from module.script.failed_task_recovery import prepare_switch, read_switch, write_switch
-        state = read_switch(profile)
+        try:
+            state = read_switch(profile)
+        except Exception as error:
+            # 检查点损坏不应让整个调度线程退出；read_switch 已尽量自愈，这里再兜一层。
+            logger.warning(f'Ignore unreadable failed-task switch checkpoint: {error}')
+            state = None
         if not state or state['task'] == command:
             return True, False
         retry_iso = state.get('not_before')

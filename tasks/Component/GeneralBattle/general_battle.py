@@ -34,17 +34,26 @@ class GeneralBattle(BattleWait, GeneralBuff):
         logger.hr("General battle start", 2)
         if config is None:
             config = GeneralBattleConfig()
-        # 本人选择的策略是只要进来了就算一次，不管是不是打完了
-        # 战斗统计
-        self.current_count += 1
-        logger.info(f"Current count: {self.current_count}")
-        # 战前设置
-        self.battle_before(buff, config)
-        # 绿标
-        if self.is_in_battle(False):
-            self.green_mark(config.green_enable, config.green_mark)
-        # 战中设置
-        win = self.battle_wait(random_click_swipt_enable=config.random_click_swipt_enable)
+        # 战斗属于时间敏感阶段：跳过拟人点击的会话级长停顿，避免单场战斗被拖过任务流上限。
+        previous_time_critical = getattr(self.device, '_time_critical_clicks', False)
+        self.device._time_critical_clicks = True
+        try:
+            # 本人选择的策略是只要进来了就算一次，不管是不是打完了
+            # 战斗统计
+            self.current_count += 1
+            logger.info(f"Current count: {self.current_count}")
+            # 战前设置
+            self.battle_before(buff, config)
+            # 绿标
+            if self.is_in_battle(False):
+                self.green_mark(config.green_enable, config.green_mark)
+            # 战中设置
+            win = self.battle_wait(random_click_swipt_enable=config.random_click_swipt_enable)
+            confirm = getattr(self.device, 'confirm_task_round_progress', None)
+            if callable(confirm):
+                confirm()
+        finally:
+            self.device._time_critical_clicks = previous_time_critical
         if win:
             return True
         else:
