@@ -1,13 +1,7 @@
 on:
-  schedule:
-    - cron: "0 4 * * *" # 北京时间中午12点 (UTC+8) = UTC 04:00
-    - cron: "0 10 * * *" # 下午六点
-    - cron: "0 17 * * *" # 凌晨一点
-  push:
-    branches:
-      - master
-      - dev
-  pull_request:
+  # 上游源仓库 github/runhey/OnmyojiAutoScript 已不存在（404），自动镜像只会持续失败。
+  # 保留手动触发，待确认新的镜像源/目标后再启用 schedule/push。
+  workflow_dispatch:
 name: GitHub-Mirrors
 
 jobs:
