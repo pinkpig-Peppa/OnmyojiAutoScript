@@ -429,29 +429,46 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             return True
         return False
 
+    def _click_soul_raid_if_present(self, interval: float = 1.5) -> bool:
+        if not self.appear(self.I_SOUL_RAID, threshold=0.7):
+            return False
+        prev = getattr(self.device, '_verified_click', None)
+        if prev and prev.get('name') == self.I_SOUL_RAID.name and not prev.get('changed'):
+            # 三胜奖励“魂”钵盂刚弹出时首击可能未响应，改点底部“点击屏幕继续”安全区避免触发同区域重复拦截
+            self.device.click(x=640, y=680, control_name='SOUL_RAID_CONTINUE')
+            time.sleep(0.8)
+            return True
+        return bool(self.appear_then_click(self.I_SOUL_RAID, interval=interval))
+
     def reward_detect_click(self, screenshot: bool=True) -> bool:
         """
         检测是否出现 每三次就有奖励的界面, 有就领取
         :return:
         """
-        if screenshot:
-            self.screenshot()
-        # 由于更改识别顺序，退出战斗之后，需要先等待回到个人突破界面，即识别到红色退出按钮，再进行奖励判断
-        self.wait_until_appear(self.I_BACK_RED)
-        text = self.O_TEXT.ocr(self.device.image)
-        # 识别突破卷区域，如果识别到了且其中含有文字，即有聊天框遮挡则进入循环，等待三胜奖励出现并点击，循环退出条件为识别到票（即*/*的形式）
-        if text != "":
-            if re.search(r'[\u4e00-\u9fff]', text):
+        with self._time_critical():
+            if screenshot:
+                self.screenshot()
+            # 由于更改识别顺序，退出战斗之后，需要先等待回到个人突破界面，即识别到红色退出按钮，再进行奖励判断
+            self.wait_until_appear(self.I_BACK_RED)
+            text = self.O_TEXT.ocr(self.device.image)
+            has_text_obstruction = (text != "" and bool(re.search(r'[\u4e00-\u9fff]', text)))
+            # 同时检查三胜钵盂 I_SOUL_RAID 与突破券文字遮挡，且必须等钵盂完全消失后再退出循环
+            if has_text_obstruction or self.appear(self.I_SOUL_RAID, threshold=0.7):
                 reward_timer = Timer(self._ui_transition_timeout(15)).start()
                 while 1:
                     self.screenshot()
+                    soul_present = self.appear(self.I_SOUL_RAID, threshold=0.7)
                     result = self.O_TEXT.ocr(self.device.image)
-                    if not re.search(r'[\u4e00-\u9fff]', result) and re.search(r'(\d+)/(\d+)', result):
+                    if (not soul_present
+                            and not re.search(r'[\u4e00-\u9fff]', result)
+                            and re.search(r'(\d+)/(\d+)', result)):
+                        self.device.confirm_control_progress([self.I_SOUL_RAID])
                         return True
                     if reward_timer.reached():
                         return False
-                    if self.appear_then_click(self.I_SOUL_RAID, interval=1.5):
+                    if self._click_soul_raid_if_present(interval=1.5):
                         continue
+        return False
 
         # if self.appear(self.I_SOUL_RAID):
         #     self.screenshot()
@@ -473,29 +490,30 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         如果在CD中，就返回False
         :return:
         """
-        if screenshot:
-            self.screenshot()
-        if not self.appear(self.I_FRESH):
-            logger.info(f'No find refresh button and it is in CD')
-            return False
-        fresh_timer = Timer(self._ui_transition_timeout(15)).start()
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_UI_CONFIRM):
-                break
-            if fresh_timer.reached():
+        with self._time_critical():
+            if screenshot:
+                self.screenshot()
+            if not self.appear(self.I_FRESH):
+                logger.info(f'No find refresh button and it is in CD')
                 return False
-            if self.appear_then_click(self.I_FRESH, interval=1):
-                continue
-        confirm_timer = Timer(self._ui_transition_timeout(15)).start()
-        while 1:
-            self.screenshot()
-            if not self.appear(self.I_UI_CONFIRM):
-                return True
-            if confirm_timer.reached():
-                return False
-            if self.appear_then_click(self.I_UI_CONFIRM, interval=1):
-                continue
+            fresh_timer = Timer(self._ui_transition_timeout(15)).start()
+            while 1:
+                self.screenshot()
+                if self.appear(self.I_UI_CONFIRM):
+                    break
+                if fresh_timer.reached():
+                    return False
+                if self.appear_then_click(self.I_FRESH, interval=1):
+                    continue
+            confirm_timer = Timer(self._ui_transition_timeout(15)).start()
+            while 1:
+                self.screenshot()
+                if not self.appear(self.I_UI_CONFIRM):
+                    return True
+                if confirm_timer.reached():
+                    return False
+                if self.appear_then_click(self.I_UI_CONFIRM, interval=1):
+                    continue
 
     def fire(self, order: int):
         """
@@ -503,57 +521,58 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         :param order:  第几个
         :return:
         """
-        retry_clean = 0
-        while not self.appear(self.I_RR_PERSON):
-            if retry_clean > 20:
-                logger.warning("Stuck too long, stop this round")
-                return False
-            
-            logger.info("Title not found! Checking for popups or rewards...")
-            
-            # 如果看到了“刷新确认”弹窗 (self.I_UI_CONFIRM 是右边的确定)
-            if self.appear(self.I_UI_CONFIRM):
-                logger.info("Refresh popup detected! Clicking CANCEL (Red Button).")
-                # 点击“取消”按钮的坐标 (基于1280x720分辨率)
-                self.device.click(x=530, y=460) 
+        with self._time_critical():
+            retry_clean = 0
+            while not self.appear(self.I_RR_PERSON):
+                if retry_clean > 20:
+                    logger.warning("Stuck too long, stop this round")
+                    return False
+
+                logger.info("Title not found! Checking for popups or rewards...")
+
+                # 如果看到了“刷新确认”弹窗 (self.I_UI_CONFIRM 是右边的确定)
+                if self.appear(self.I_UI_CONFIRM):
+                    logger.info("Refresh popup detected! Clicking CANCEL (Red Button).")
+                    # 点击“取消”按钮的坐标 (基于1280x720分辨率)
+                    self.device.click(x=530, y=460)
+                    time.sleep(1.5)
+                    self.screenshot()
+                    continue
+
+                # 点击屏幕正上方 (640, 50)，而不是右下角，避免误触"刷新"按钮
+                logger.info("Clicking safe area to clear rewards...")
+                self.device.click(x=640, y=50)
                 time.sleep(1.5)
                 self.screenshot()
-                continue
+                retry_clean += 1
 
-            # 点击屏幕正上方 (640, 50)，而不是右下角，避免误触"刷新"按钮
-            logger.info("Clicking safe area to clear rewards...")
-            self.device.click(x=640, y=50)  
-            time.sleep(1.5)
-            self.screenshot()
-            retry_clean += 1
-        
-        click = self.partition[order - 1]
-        
-        # 进攻循环
-        attack_timer = Timer(self._ui_transition_timeout(30)).start()
-        while 1:
-            self.screenshot()
-            if attack_timer.reached():
-                raise TaskRecoveryFailed(f'RealmRaid fire({order}) timeout')
-            
-            # 双重保险：如果在进攻阶段又弹出了窗口，也把它关掉
-            if self.appear(self.I_UI_CONFIRM):
-                logger.info("Refresh popup blocking attack! Clicking CANCEL.")
-                self.device.click(x=530, y=460) # 点取消
-                time.sleep(1.0)
-                continue
+            click = self.partition[order - 1]
 
-            if not self.appear(self.I_RR_PERSON, threshold=0.8):
-                break
-            # https://github.com/runhey/OnmyojiAutoScript/issues/1692
-            if self.appear_then_click(self.I_SOUL_RAID, interval=2):
-                continue
-            if self.appear_then_click(self.I_FIRE, interval=1):
-                continue
-            if self.click(click, interval=1.8):
-                continue
-                
-        logger.info(f'Click fire {order} success')
+            # 进攻循环
+            attack_timer = Timer(self._ui_transition_timeout(30)).start()
+            while 1:
+                self.screenshot()
+                if attack_timer.reached():
+                    raise TaskRecoveryFailed(f'RealmRaid fire({order}) timeout')
+
+                # 双重保险：如果在进攻阶段又弹出了窗口，也把它关掉
+                if self.appear(self.I_UI_CONFIRM):
+                    logger.info("Refresh popup blocking attack! Clicking CANCEL.")
+                    self.device.click(x=530, y=460)  # 点取消
+                    time.sleep(1.0)
+                    continue
+
+                if not self.appear(self.I_RR_PERSON, threshold=0.8):
+                    break
+                # https://github.com/runhey/OnmyojiAutoScript/issues/1692
+                if self._click_soul_raid_if_present(interval=2):
+                    continue
+                if self.appear_then_click(self.I_FIRE, interval=1):
+                    continue
+                if self.click(click, interval=1.8):
+                    continue
+
+            logger.info(f'Click fire {order} success')
 
     @cached_property
     def false_roi(self) -> list:

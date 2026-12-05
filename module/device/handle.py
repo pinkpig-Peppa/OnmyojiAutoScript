@@ -209,19 +209,50 @@ class Handle(DesktopWindow):
                 raise EmulatorNotRunningError(
                     'Can not find emulator window, please check your emulator is running')
             self.root_handle_num = handle_title2num(self.root_handle_title)
-        if isinstance(self.root_handle, str):
+        elif isinstance(self.root_handle, str):
             try:
                 self.root_handle_num = int(self.root_handle)
                 logger.info('Handle is a number, using it as root handle num')
                 if is_handle_valid(self.root_handle_num):
                     logger.info(f'Handle number {self.root_handle_num} is valid')
                     self.root_handle_title = handle_num2title(self.root_handle_num)
+                else:
+                    self.root_handle_num = 0
             except ValueError:
                 logger.info('Handle is a string, looking up window by title')
-                if handle_title2num(self.root_handle) != 0:
-                    self.root_handle_num = handle_title2num(self.root_handle)
+                found_num = handle_title2num(self.root_handle)
+                if found_num != 0:
+                    self.root_handle_num = found_num
                     self.root_handle_title = self.root_handle
         logger.info(f'The root handle title is {self.root_handle_title} and num is {self.root_handle_num}')
+
+        if not self.root_handle_num:
+            self.root_node = WindowNode(name='', num=0)
+            device_cfg = getattr(getattr(self.config, 'script', None), 'device', None)
+            needs_window_handle = (
+                getattr(device_cfg, 'screenshot_method', '') == 'window_background'
+                or getattr(device_cfg, 'control_method', '') == 'window_message'
+            )
+            if needs_window_handle:
+                auto_title = self.auto_handle_title(Handle.all_windows())
+                auto_num = handle_title2num(auto_title) if auto_title else 0
+                if auto_num:
+                    logger.warning(
+                        f'Window handle {self.root_handle!r} not found; '
+                        f'falling back to auto-detected {auto_title!r} ({auto_num})'
+                    )
+                    self.root_handle_title = auto_title
+                    self.root_handle_num = auto_num
+                else:
+                    raise EmulatorNotRunningError(
+                        f'Can not find emulator window {self.root_handle!r}, please check your emulator is running'
+                    )
+            else:
+                logger.warning(
+                    f'Window handle {self.root_handle!r} not found (num=0); '
+                    f'skip handle tree enumeration because backend does not require window handle'
+                )
+                return
 
         # 获取句柄树（加重试，等待子窗口渲染就绪）
         self.root_node = WindowNode(name=self.root_handle_title, num=self.root_handle_num)
@@ -316,6 +347,8 @@ class Handle(DesktopWindow):
         :param level:
         :return:
         """
+        if not hwnd:
+            return
         child_windows = []
         EnumChildWindows(hwnd, lambda hwnd, param: param.append(hwnd), child_windows)
 

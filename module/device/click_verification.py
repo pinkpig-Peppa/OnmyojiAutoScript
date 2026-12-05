@@ -12,6 +12,14 @@ class ClickResponseUnchanged(TaskRecoveryFailed):
     """A repeated input was fenced because the prior click had no response."""
 
 
+def _patch_gray(crop, size):
+    return cv2.resize(cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY), size)
+
+
+def _array_changed(first, second, diff_threshold: int = 30, ratio_threshold: float = .08) -> bool:
+    return float(np.mean(np.abs(first.astype(np.int16) - second.astype(np.int16)) > diff_threshold)) > ratio_threshold
+
+
 def signature(image, x, y):
     if image is None:
         raise TaskRecoveryFailed('Click requires a current device screenshot')
@@ -20,11 +28,23 @@ def signature(image, x, y):
     crop = image[max(0, y - 65):min(height, y + 65), max(0, x - 95):min(width, x + 95)]
     if not crop.size:
         raise TaskRecoveryFailed('Click verification point is outside the screen')
-    return cv2.resize(cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY), (48, 32))
+    local_sig = _patch_gray(crop, (48, 32))
+    inner = image[max(0, y - 28):min(height, y + 28), max(0, x - 40):min(width, x + 40)]
+    inner_sig = _patch_gray(inner if inner.size else crop, (24, 16))
+    # Exclude top world-chat/announcement marquee band when checking distant modal/page changes.
+    body = image[120:, :] if height >= 360 else image
+    global_sig = _patch_gray(body, (96, 54))
+    return (local_sig, inner_sig, global_sig)
 
 
 def changed(first, second):
-    return float(np.mean(np.abs(first.astype(np.int16) - second.astype(np.int16)) > 30)) > .08
+    if isinstance(first, tuple) and isinstance(second, tuple):
+        return (
+            _array_changed(first[0], second[0], 30, .08)
+            or _array_changed(first[1], second[1], 25, .06)
+            or _array_changed(first[2], second[2], 32, .06)
+        )
+    return _array_changed(first, second, 30, .08)
 
 
 def _settle_budget(device, seconds: float) -> float:

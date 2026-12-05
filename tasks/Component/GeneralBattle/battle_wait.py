@@ -394,6 +394,7 @@ class PerBattleInterrupt:
 class PerBattleSuccess:
     click_stage_1: RuleClickExclude | None = None
     click_stage_2: RuleClickExclude | None = None
+    win_settle_timer: Timer | None = None
 
     @classmethod
     def reward_exclude_click(
@@ -1181,7 +1182,17 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_2 = PerBattleSuccess.reward_exclude_click(self, pri.options.excludes_2, name='reward_exclude_click_2')
 
         if self.appear_then_click(self.I_WIN, interval=0.8):
-            self.click(state.click_stage_1)
+            if state.win_settle_timer is None:
+                state.win_settle_timer = Timer(3.5, count=2).start()
+            else:
+                state.win_settle_timer.reset()
+            if not any([
+                self.appear(self.I_GREED_GHOST),
+                self.appear(self.I_REWARD),
+                self.appear(self.I_REWARD_GOLD),
+                self.appear(self.I_REWARD_GOLD_SNAKE_SKIN),
+            ]):
+                self.click(state.click_stage_1)
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
             self.appear(self.I_GREED_GHOST),
@@ -1190,6 +1201,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             self.appear(self.I_REWARD_GOLD_SNAKE_SKIN)
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
+            if (state.win_settle_timer is not None
+                    and state.win_settle_timer.reached()
+                    and not self.appear(self.I_WIN)
+                    and not self.is_in_battle(is_screenshot=False)):
+                logger.info('Win battle (reward settled after GB_WIN)')
+                pub.per_battle.success = BattleResult.SUCCESS
+                return runtime.hook_enabled_update(
+                    enable=('completion',),
+                    disable=tuple(['success', 'failure']),
+                )
             return HookSignal.CONTINUE
         logger.info('Win battle')
         timer = Timer(20).start()
@@ -1538,6 +1559,10 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_1 = PerBattleSuccess.reward_exclude_click(self, options.excludes_1, name='success_exclude_click')
         action_click = state.click_stage_1
         if self.appear_then_click(self.I_WIN, interval=0.8):
+            if state.win_settle_timer is None:
+                state.win_settle_timer = Timer(3.5, count=2).start()
+            else:
+                state.win_settle_timer.reset()
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
             self.appear(self.I_GREED_GHOST),
@@ -1546,6 +1571,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             self.appear(self.I_REWARD_GOLD_SNAKE_SKIN)
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
+            if (state.win_settle_timer is not None
+                    and state.win_settle_timer.reached()
+                    and not self.appear(self.I_WIN)
+                    and not self.is_in_battle(is_screenshot=False)):
+                logger.info('Win battle (reward settled after GB_WIN)')
+                pub.per_battle.success = BattleResult.SUCCESS
+                return runtime.hook_enabled_update(
+                    enable=('completion',),
+                    disable=tuple(['success', 'failure']),
+                )
             return HookSignal.CONTINUE
         logger.info('Win battle')
         timer = Timer(20).start()
