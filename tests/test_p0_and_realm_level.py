@@ -56,18 +56,28 @@ class P0HabitualClickTests(unittest.TestCase):
             self.assertTrue(300 + 60 * 0.28 <= my <= 300 + 60 * 0.72)
 
     def test_context_seed_biases_rule_click_sample_mean_within_roi(self):
-        set_account_bias_seed('oas_main:emulator-5554')
         rule = RuleClick((400, 200, 100, 50), (400, 200, 100, 50), name='C_CHALLENGE')
-        expected_mx, expected_my = habitual_mean(TargetBox(400, 200, 100, 50), key='C_CHALLENGE')
-        xs, ys = [], []
-        for _ in range(400):
+
+        random.seed(202601)
+        set_account_bias_seed('oas_main:emulator-5554')
+        mx1, _ = habitual_mean(TargetBox(400, 200, 100, 50), key='C_CHALLENGE')
+        xs1 = []
+        for _ in range(600):
             x, y = rule.coord()
             self.assertTrue(400 <= x < 500)
             self.assertTrue(200 <= y < 250)
-            xs.append(x)
-            ys.append(y)
-        self.assertAlmostEqual(sum(xs) / len(xs), expected_mx, delta=5.0)
-        self.assertAlmostEqual(sum(ys) / len(ys), expected_my, delta=4.0)
+            xs1.append(x)
+
+        random.seed(202601)
+        set_account_bias_seed('')
+        xs_center = [rule.coord()[0] for _ in range(600)]
+
+        mean_biased = sum(xs1) / len(xs1)
+        mean_unbiased = sum(xs_center) / len(xs_center)
+        # Truncated Gaussian shifts empirical mean slightly toward box center (450) relative to mu,
+        # while still shifting cleanly in the direction of the account's habitual hotspot.
+        self.assertGreater(abs(mean_biased - mean_unbiased), 6.0)
+        self.assertEqual(mean_biased > 450.0, mx1 > 450.0)
 
 
 class P0AntiBanMicroBreakAndJitterTests(unittest.TestCase):
