@@ -728,6 +728,81 @@ class Script:
             except Exception as exc:
                 logger.warning(f'Unable to save error experience; task outcome unchanged: {exc}')
 
+    def _ensure_task_buffs_closed(
+        self,
+        task_instance,
+        command: str,
+        *,
+        reason: str,
+        exc: Exception | None = None,
+    ) -> dict[str, str]:
+        """Best-effort anti-leak guard ensuring declared or opened buffs are closed before exit."""
+        if not command or command in ('Restart', 'GotoMain'):
+            return {}
+        try:
+            from tasks.Component.GeneralBuff.general_buff import (
+                CANONICAL_BUFFS,
+                GeneralBuff,
+                resolve_declared_task_buffs,
+            )
+        except Exception as import_err:
+            logger.warning(f'[BuffGuard] Unable to import GeneralBuff helper: {import_err}')
+            return {}
+
+        config = self.__dict__.get('config')
+        device = self.__dict__.get('device')
+        declared = resolve_declared_task_buffs(config, command)
+
+        raw_active = getattr(task_instance, '_active_buffs', None) if task_instance is not None else None
+        task_active = set(raw_active) if isinstance(raw_active, set) else set()
+        raw_dev_active = getattr(device, '_active_buffs', None) if device is not None else None
+        dev_active = set(raw_dev_active) if isinstance(raw_dev_active, set) else set()
+        raw_closed = getattr(task_instance, '_confirmed_closed_buffs', None) if task_instance is not None else None
+        confirmed_closed = set(raw_closed) if isinstance(raw_closed, set) else set()
+
+        pending_set = task_active | dev_active
+        if task_instance is not None:
+            for buff_name in declared:
+                if buff_name not in confirmed_closed:
+                    pending_set.add(buff_name)
+
+        pending = [name for name in CANONICAL_BUFFS if name in pending_set]
+        if not pending:
+            return {}
+
+        if isinstance(exc, GameNotRunningError) or device is None:
+            logger.warning(
+                f'[BuffGuard] Skip UI buff cleanup for `{command}` (reason={reason}): '
+                f'game/device unavailable, pending={pending}'
+            )
+            return {name: 'skipped_unavailable' for name in pending}
+
+        for clear_attr in ('stuck_record_clear', 'click_record_clear'):
+            clear_fn = getattr(device, clear_attr, None)
+            if callable(clear_fn):
+                try:
+                    clear_fn()
+                except Exception:
+                    pass
+
+        try:
+            if task_instance is not None and callable(getattr(task_instance, 'ensure_buffs_closed', None)):
+                runner = task_instance
+            else:
+                from tasks.GameUi.game_ui import GameUi
+
+                class _FallbackBuffGuard(GameUi, GeneralBuff):
+                    pass
+
+                runner = _FallbackBuffGuard(config=config, device=device)
+            return runner.ensure_buffs_closed(pending, reason=f'{command}:{reason}')
+        except Exception as cleanup_err:
+            logger.warning(
+                f'[BuffGuard] Fallback buff cleanup failed for `{command}` '
+                f'(reason={reason}, pending={pending}): {cleanup_err}'
+            )
+            return {name: 'cleanup_error' for name in pending}
+
     def run(self, command: str) -> bool:
         """
         :param command:  大写驼峰命名的任务名字
@@ -757,12 +832,14 @@ class Script:
         _serial = getattr(getattr(getattr(self.config, 'script', None), 'device', None), 'serial', '') or ''
         if getattr(self, 'config_name', None) or _serial:
             set_account_bias_seed(f'{getattr(self, "config_name", "")}:{_serial}')
+        task_instance = None
         try:
             reset_recovery = getattr(self.device, 'reset_task_recovery', None)
             if callable(reset_recovery):
                 reset_recovery()
             self.device._failed_original_page = None
             self.device._failed_original_page_captured = False
+            self.device._active_buffs = set()
             self.config._learning_task_outcomes = {}
             self.device._error_learning = None
             try:
@@ -793,6 +870,7 @@ class Script:
             with TaskFlowGuard(task_instance, self.device, command=command):
                 task_instance.run()
         except TaskEnd:
+            self._ensure_task_buffs_closed(task_instance, command, reason='task_end')
             self._clear_recovery_failure(command)
             if command not in ('Restart', 'GotoMain') and getattr(self, 'config_name', None):
                 from module.script.failed_task_recovery import clear
@@ -808,6 +886,7 @@ class Script:
             self._finish_error_learning(False, error=e)
             logger.warning(f'Task `{command}` recovery/verification failed: {e}')
             self.save_error_log()
+            self._ensure_task_buffs_closed(task_instance, command, reason='TaskRecoveryFailed', exc=e)
             self.exception_handler(e=e, command=command)
             self.config.notifier.push(
                 title=f'{I18n.trans_zh_cn(command)}{command}',
@@ -818,6 +897,7 @@ class Script:
         except GameNotRunningError as e:
             self._finish_error_learning(False, error=e)
             logger.warning(e)
+            self._ensure_task_buffs_closed(task_instance, command, reason='GameNotRunningError', exc=e)
             self.exception_handler(e=e, command=command)
             self.config.task_call('Restart')
             return True
@@ -825,6 +905,7 @@ class Script:
             self._finish_error_learning(False, error=e)
             logger.error(e)
             self.save_error_log()
+            self._ensure_task_buffs_closed(task_instance, command, reason=type(e).__name__, exc=e)
             self.exception_handler(e=e, command=command)
             logger.warning(f'Game stuck, {self.device.package} will be restarted in 10 seconds')
             logger.warning('If you are playing by hand, please stop Alas')
@@ -838,6 +919,7 @@ class Script:
             self._finish_error_learning(False, error=e)
             logger.warning(e)
             self.save_error_log()
+            self._ensure_task_buffs_closed(task_instance, command, reason='GameBugError', exc=e)
             self.exception_handler(e=e, command=command)
             logger.warning('An error has occurred in Azur Lane game client, Alas is unable to handle')
             logger.warning(f'Restarting {self.device.package} to fix it')
@@ -851,6 +933,7 @@ class Script:
             # 这个还不重要 留着坑填
             logger.critical('Game page unknown')
             self.save_error_log()
+            self._ensure_task_buffs_closed(task_instance, command, reason='GamePageUnknownError', exc=e)
             self.exception_handler(e=e, command=command)
             self.config.notifier.push(title=f'{I18n.trans_zh_cn(command)}{command}', content=f"<{self.config_name}> GamePageUnknownError")
             self.config.task_call('Restart')
@@ -861,6 +944,7 @@ class Script:
         except ScriptError as e:
             self._finish_error_learning(False, error=e)
             logger.critical(e)
+            self._ensure_task_buffs_closed(task_instance, command, reason='ScriptError', exc=e)
             self.exception_handler(e=e, command=command)
             logger.critical('This is likely to be a mistake of developers, but sometimes just random issues')
             self.config.notifier.push(title=f'{I18n.trans_zh_cn(command)}{command}', content=f"<{self.config_name}> ScriptError")
@@ -871,6 +955,7 @@ class Script:
         except RequestHumanTakeover as e:
             self._finish_error_learning(False, error=e)
             logger.critical(e)
+            self._ensure_task_buffs_closed(task_instance, command, reason='RequestHumanTakeover', exc=e)
             self.exception_handler(e=e, command=command)
             logger.critical('Request human takeover')
             self.config.notifier.push(title=f'{I18n.trans_zh_cn(command)}{command}', content=f"<{self.config_name}> RequestHumanTakeover")
@@ -884,9 +969,11 @@ class Script:
             logger.exception(e)
             self.exception_handler(e=e, command=command)
             self.save_error_log()
+            self._ensure_task_buffs_closed(task_instance, command, reason=type(e).__name__, exc=e)
             self.config.notifier.push(title=f'{I18n.trans_zh_cn(command)}{command}', content=f"<{self.config_name}> Exception occured")
             self._defer_failed_task(command)
             return False
+        self._ensure_task_buffs_closed(task_instance, command, reason='task_return')
         self._clear_recovery_failure(command)
         if command not in ('Restart', 'GotoMain') and getattr(self, 'config_name', None):
             from module.script.failed_task_recovery import clear
