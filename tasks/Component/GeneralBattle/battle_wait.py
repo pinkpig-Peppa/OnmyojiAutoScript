@@ -1417,7 +1417,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         )
 
     @staticmethod
-    def _bw_sample_hitbox(base_roi: tuple[float, float, float, float], key: str, attempt: int = 0) -> tuple[int, int]:
+    def _sample_bw_hitbox(base_roi: tuple[float, float, float, float], key: str, attempt: int = 0) -> tuple[int, int]:
         from module.device.human_click import TargetBox, sample_point
         bx, by, bw, bh = (float(v) for v in base_roi)
         if attempt > 0:
@@ -1426,7 +1426,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
         return sample_point(TargetBox(bx, by, max(8.0, bw), max(8.0, bh)), sigma_frac=0.25, key=key)
 
     @staticmethod
-    def _bw_name_box_to_roi(area_roi: list | tuple, box) -> tuple[float, float, float, float]:
+    def _name_box_to_bw_roi(area_roi: list | tuple, box) -> tuple[float, float, float, float]:
         xs = [float(pt[0]) for pt in box]
         ys = [float(pt[1]) for pt in box]
         min_x, max_x = min(xs), max(xs)
@@ -1442,14 +1442,14 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             height,
         )
 
-    def _bw_green_marker_visible(self) -> bool:
+    def _green_marker_bw_visible(self) -> bool:
         for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM'):
             marker = getattr(self, attr, None)
             if marker is not None and self.appear(marker):
                 return True
         return False
 
-    def _bw_has_green_marker_assets(self) -> bool:
+    def _has_green_marker_bw_assets(self) -> bool:
         return any(
             getattr(self, attr, None) is not None
             for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM')
@@ -1499,7 +1499,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                         if similarity > best['similarity']:
                             best = {
                                 'name': ret.ocr_text,
-                                'roi': self._bw_name_box_to_roi(self.O_GREEN_MARK_AREA.roi, ret.box),
+                                'roi': self._name_box_to_bw_roi(self.O_GREEN_MARK_AREA.roi, ret.box),
                                 'similarity': similarity,
                             }
                     if best['similarity'] > 0.5 and best['roi'] is not None:
@@ -1508,17 +1508,17 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                             f'[{best["similarity"]:.2f}]'
                         )
                         for attempt in range(2):
-                            gx, gy = self._bw_sample_hitbox(
+                            gx, gy = self._sample_bw_hitbox(
                                 best['roi'],
                                 key=f'GREEN_NAME:{name}',
                                 attempt=attempt,
                             )
                             self.device.click(gx, gy, control_name=best['name'])
-                            if not self._bw_has_green_marker_assets() or attempt == 1:
+                            if not self._has_green_marker_bw_assets() or attempt == 1:
                                 break
                             time.sleep(0.35)
                             self.screenshot()
-                            if self._bw_green_marker_visible() or not self.is_in_real_battle(False):
+                            if self._green_marker_bw_visible() or not self.is_in_real_battle(False):
                                 break
                         break
                 else:
@@ -1540,17 +1540,17 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             if self.appear_then_click(self.I_LOCAL):
                 time.sleep(0.3)
             for attempt in range(2):
-                gx, gy = self._bw_sample_hitbox(
+                gx, gy = self._sample_bw_hitbox(
                     rule_click.roi_front,
                     key=f'GREEN:{rule_click.name}',
                     attempt=attempt,
                 )
                 self.device.click(gx, gy, control_name=rule_click.name)
-                if not self._bw_has_green_marker_assets() or attempt == 1:
+                if not self._has_green_marker_bw_assets() or attempt == 1:
                     break
                 time.sleep(0.35)
                 self.screenshot()
-                if self._bw_green_marker_visible() or not self.is_in_real_battle(False):
+                if self._green_marker_bw_visible() or not self.is_in_real_battle(False):
                     break
         state.done = True
         self.refresh_long_time()
@@ -1580,7 +1580,7 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             return runtime.hook_enabled_update(enable=(), disable=('red',))
 
         attempt = int(getattr(state, 'attempts', 0))
-        rx, ry = self._bw_sample_hitbox(pri_options.red_roi, key='RED_MARK_TARGET', attempt=attempt)
+        rx, ry = self._sample_bw_hitbox(pri_options.red_roi, key='RED_MARK_TARGET', attempt=attempt)
         self.device.click(rx, ry, control_name='red_mark_target')
         state.attempts = attempt + 1
         if boss_ocr is None or state.attempts >= max(1, int(pri_options.max_attempts)):

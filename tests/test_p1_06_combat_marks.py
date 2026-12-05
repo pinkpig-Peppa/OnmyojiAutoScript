@@ -157,6 +157,7 @@ class P1CombatMarkHumanizationTests(unittest.TestCase):
         bw.O_BOSS_MARK = SimpleNamespace(name='boss_mark')
         ocr_states = iter([False, True])
         bw.ocr_appear = MagicMock(side_effect=lambda _r: next(ocr_states, True))
+        raw_red = getattr(BattleWait._bw_red_default, 'func', BattleWait._bw_red_default)
 
         # Disabled by default -> zero clicks, immediately disables 'red'
         pri_off = PrivateContext(
@@ -164,7 +165,7 @@ class P1CombatMarkHumanizationTests(unittest.TestCase):
             per_task=None,
             per_battle=PerBattleRed(),
         )
-        bw._bw_red_default(runtime.pub_ctx, pri_off)
+        raw_red(bw, runtime.pub_ctx, pri_off)
         bw.device.click.assert_not_called()
         self.assertTrue(pri_off.per_battle.done)
 
@@ -175,13 +176,13 @@ class P1CombatMarkHumanizationTests(unittest.TestCase):
             per_task=None,
             per_battle=PerBattleRed(),
         )
-        sig1 = bw._bw_red_default(runtime.pub_ctx, pri_on)
+        sig1 = raw_red(bw, runtime.pub_ctx, pri_on)
         self.assertEqual(sig1, HookSignal.BUSY)
         self.assertEqual(bw.device.click.call_count, 1)
         rx, ry = bw.device.click.call_args.args[:2]
         self.assertTrue(580 <= rx < 680 and 140 <= ry < 250)
 
-        bw._bw_red_default(runtime.pub_ctx, pri_on)
+        raw_red(bw, runtime.pub_ctx, pri_on)
         self.assertTrue(pri_on.per_battle.done)
         self.assertNotIn('red', runtime.pub_ctx.per_battle.hook_enabled)
 
