@@ -42,7 +42,7 @@
 - [x] **#6 战斗绿标/红标点击落点拟人化与式神受击框动态微偏**
   - 目标模块：`tasks/Component/GeneralBattle/general_battle.py`、`tasks/Component/GeneralBattle/battle_wait.py`
   - 验收标准：绿标/红标点击不再固定落于单一像素点，支持式神脚底/躯干安全区内按账号习惯采样并带检测重试保护；补充离线单测。
-- [ ] **#7 结界突破（个人/寮突）勋章优先级与失败冷却黑名单记忆**
+- [x] **#7 结界突破（个人/寮突）勋章优先级与失败冷却黑名单记忆**
   - 目标模块：`tasks/RealmRaid/script_task.py`、`tasks/RyouToppa/script_task.py`
   - 验收标准：同一页/同一轮寮突对单次战败目标记录页面内局部跳过掩码（不仅限于 `WhenAttackFail.CONTINUE` 的模板识别），避免因战败标志遮挡重复撞同一硬骨头；补充单测。
 - [ ] **#8 探索狗粮满级检测多帧投票防闪烁误判**
