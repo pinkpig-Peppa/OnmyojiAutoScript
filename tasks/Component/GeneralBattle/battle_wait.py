@@ -89,7 +89,7 @@ from cached_property import cached_property
 
 from module.logger import logger
 from module.base.timer import Timer
-from module.atom.click import RuleClickExclude
+from module.atom.click import RuleClickErgonomic, RuleClickExclude
 from module.atom.image import RuleImage
 from module.base.utils import get_color, color_similar
 
@@ -409,7 +409,7 @@ class PerBattleSuccess:
             if click is None:
                 raise ValueError(f'Unknown success exclusion click: {area!r}')
             inputs.append(click)
-        return RuleClickExclude(inputs, name=name)
+        return RuleClickErgonomic(inputs, name=name)
 
 
 @dataclass

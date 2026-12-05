@@ -158,10 +158,13 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
             text1 = [result.ocr_text for result in results]
             # https://github.com/runhey/OnmyojiAutoScript/issues/1540
             text1 = [text.replace("名", "第").replace("书", "第") for text in text1]
-            # 判断当前章节有无目标章节
-            result = set(text1).intersection({explorationConfig.exploration_config.exploration_level})
+            expect_level = explorationConfig.exploration_config.exploration_level
+            # 判断当前章节有无目标章节（支持毛笔字体形近字容错且严格保护章节数字）
+            result = set(text1).intersection({expect_level})
+            from module.ocr.hanzi_similarity import best_fuzzy_match
+            fuzzy_idx, _ = best_fuzzy_match(expect_level, text1, threshold=0.86)
             # 有则跳出检测
-            if self.appear(self.I_E_EXPLORATION_CLICK) or result and len(result) > 0:
+            if self.appear(self.I_E_EXPLORATION_CLICK) or (result and len(result) > 0) or fuzzy_idx is not None:
                 break
             if self.appear_then_click(self.I_UI_CONFIRM, interval=1):
                 continue

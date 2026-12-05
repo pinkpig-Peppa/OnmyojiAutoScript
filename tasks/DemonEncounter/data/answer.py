@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from module.logger import logger
+from module.ocr.hanzi_similarity import text_similarity
 
 
 def remove_symbols(text):
@@ -115,18 +116,21 @@ class Answer:
         return None
 
     def _best_similarity_option(self, options: list[str], answer: str) -> tuple[int | None, float]:
-        # 从选项中找与答案最相似的项
+        # 从选项中找与答案最相似的项（结合字符序列比对与汉字字形相似度）
         best_idx = None
         best_score = 0.0
         for idx, option in enumerate(options):
-            score = difflib.SequenceMatcher(None, option, answer).ratio()
+            score = max(
+                difflib.SequenceMatcher(None, option, answer).ratio(),
+                text_similarity(option, answer),
+            )
             if score > best_score:
                 best_score = score
                 best_idx = idx + 1
         return best_idx, best_score
 
     def _get_similar_questions(self, question: str) -> list[tuple[str, float]]:
-        # 倒排索引过滤候选问题，再按相似度排序
+        # 倒排索引过滤候选问题，再按字形+序列相似度排序
         tokens = _tokenize_question(question)
         if not tokens:
             return []
@@ -141,7 +145,10 @@ class Answer:
             candidates = candidates[:self.top_n]
         scored = []
         for key, _ in candidates:
-            score = difflib.SequenceMatcher(None, question, key).ratio()
+            score = max(
+                difflib.SequenceMatcher(None, question, key).ratio(),
+                text_similarity(question, key),
+            )
             if score >= self.question_sim_threshold:
                 scored.append((key, score))
         scored.sort(key=lambda x: x[1], reverse=True)
@@ -196,7 +203,10 @@ class Answer:
                 questions = self.answer_question.get(option, set())
                 best_question, best_score = None, 0.0
                 for candidate in questions:
-                    score = difflib.SequenceMatcher(None, question, candidate).ratio()
+                    score = max(
+                        difflib.SequenceMatcher(None, question, candidate).ratio(),
+                        text_similarity(question, candidate),
+                    )
                     if score > best_score:
                         best_score = score
                         best_question = candidate

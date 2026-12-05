@@ -96,6 +96,11 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
         self._task_flow_progress_generation = 0
         self._task_flow_round_generation = 0
         self.reset_task_recovery()
+        from module.device.human_click import set_account_bias_seed
+        _cfg_name = getattr(self.config, 'config_name', '') or ''
+        _serial = getattr(getattr(getattr(self.config, 'script', None), 'device', None), 'serial', '') or ''
+        if _cfg_name or _serial:
+            set_account_bias_seed(f'{_cfg_name}:{_serial}')
 
         # 桌面客户端模式：无模拟器生命周期
         if self.is_desktop:

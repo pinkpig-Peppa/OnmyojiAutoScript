@@ -752,7 +752,11 @@ class Script:
 
         self._last_failure_scheduled = None
         from module.atom.click import RuleClick
+        from module.device.human_click import set_account_bias_seed
         RuleClick.reset_task_points()
+        _serial = getattr(getattr(getattr(self.config, 'script', None), 'device', None), 'serial', '') or ''
+        if getattr(self, 'config_name', None) or _serial:
+            set_account_bias_seed(f'{getattr(self, "config_name", "")}:{_serial}')
         try:
             reset_recovery = getattr(self.device, 'reset_task_recovery', None)
             if callable(reset_recovery):
@@ -785,6 +789,7 @@ class Script:
             task_module = load_module(module_name, module_path)
             task_instance = task_module.ScriptTask(config=self.config, device=self.device)
             task_instance._seen_escape_generation = getattr(self.device, '_escape_generation', 0)
+            task_instance._anti_ban_guard = getattr(self, 'anti_ban_guard', None)
             with TaskFlowGuard(task_instance, self.device, command=command):
                 task_instance.run()
         except TaskEnd:
@@ -992,11 +997,19 @@ class Script:
             logger.hr(task, level=0)
             self.config.model.running_task = task
             _task_start = datetime.now()
+            self.anti_ban_guard.mark_task_start()
             success = self.run(camel_task)
             self.config.model.running_task = ''
             logger.info(f'Scheduler: End task `{task}`')
             self.is_first_task = False
             self.anti_ban_guard.record_active((datetime.now() - _task_start).total_seconds())
+            if camel_task not in ('Restart', 'GotoMain'):
+                _rest_sec = self.anti_ban_guard.check_burst_rest(self.config.script.anti_ban)
+                if _rest_sec > 0:
+                    logger.info(f'Anti-ban safe task-boundary micro-break: {_rest_sec:.1f}s')
+                    self.device.stuck_record_clear()
+                    self.wait_until(datetime.now() + timedelta(seconds=_rest_sec))
+                    self.anti_ban_guard.mark_rest_complete()
 
             # Check failures
             if self._record_task_failure_strike(task, success):

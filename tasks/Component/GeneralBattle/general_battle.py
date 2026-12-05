@@ -54,6 +54,22 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 confirm()
         finally:
             self.device._time_critical_clicks = previous_time_critical
+        guard = getattr(self, '_anti_ban_guard', None)
+        anti_ban_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'anti_ban', None)
+        if guard is not None and anti_ban_cfg is not None:
+            rest_sec = guard.check_burst_rest(anti_ban_cfg)
+            if rest_sec > 0:
+                logger.info(f'Anti-ban safe round-boundary micro-break: {rest_sec:.1f}s')
+                clear_stuck = getattr(self.device, 'stuck_record_clear', None)
+                if callable(clear_stuck):
+                    clear_stuck()
+                self.device.sleep(rest_sec)
+                if callable(clear_stuck):
+                    clear_stuck()
+                confirm = getattr(self.device, 'confirm_task_round_progress', None)
+                if callable(confirm):
+                    confirm()
+                guard.mark_rest_complete()
         if win:
             return True
         else:
@@ -94,47 +110,72 @@ class GeneralBattle(BattleWait, GeneralBuff):
         :param config:
         :return:
         """
-        # 如果没有锁定队伍那么在点击准备后才退出的,退四的话就直接退出
-        if not config.lock_team_enable and not exit_four:
-            # 点击准备按钮
-            self.wait_until_appear(self.I_PREPARE_HIGHLIGHT, wait_time=5)
+        if config is None:
+            config = GeneralBattleConfig()
+        previous_time_critical = getattr(self.device, '_time_critical_clicks', False)
+        self.device._time_critical_clicks = True
+        try:
+            # 如果没有锁定队伍那么在点击准备后才退出的,退四的话就直接退出
+            if not config.lock_team_enable and not exit_four:
+                # 点击准备按钮
+                self.wait_until_appear(self.I_PREPARE_HIGHLIGHT, wait_time=5)
+                prep_timer = Timer(self._ui_transition_timeout(20)).start()
+                while 1:
+                    self.screenshot()
+                    if prep_timer.reached():
+                        break
+                    if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
+                        continue
+                    if not (self.appear(self.I_PRESET) or self.appear(self.I_PRESET_WIT_NUMBER)):
+                        break
+                logger.info(f"Click {self.I_PREPARE_HIGHLIGHT.name}")
+
+            # 点击返回
+            exit_timer = Timer(self._ui_transition_timeout(25)).start()
             while 1:
                 self.screenshot()
-                if self.appear_then_click(self.I_PREPARE_HIGHLIGHT, interval=1.5):
+                if exit_timer.reached():
+                    from module.exception import TaskRecoveryFailed
+                    raise TaskRecoveryFailed('GeneralBattle retreat exit click timeout')
+                if self.appear_then_click(self.I_EXIT, interval=1.5):
                     continue
-                if not (self.appear(self.I_PRESET) or self.appear(self.I_PRESET_WIT_NUMBER)):
+                if self.appear(self.I_UI_CONFIRM):
                     break
-            logger.info(f"Click {self.I_PREPARE_HIGHLIGHT.name}")
+            logger.info(f"Click {self.I_EXIT.name}")
 
-        # 点击返回
-        while 1:
-            self.screenshot()
-            if self.appear_then_click(self.I_EXIT, interval=1.5):
-                continue
-            if self.appear(self.I_UI_CONFIRM):
-                break
-        logger.info(f"Click {self.I_EXIT.name}")
+            # 点击返回确认
+            confirm_timer = Timer(self._ui_transition_timeout(20)).start()
+            while 1:
+                self.screenshot()
+                if confirm_timer.reached():
+                    from module.exception import TaskRecoveryFailed
+                    raise TaskRecoveryFailed('GeneralBattle retreat confirm timeout')
+                if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5):
+                    continue
+                if self.appear(self.I_FALSE):
+                    break
+            logger.info(f"Click {self.I_UI_CONFIRM.name}")
 
-        # 点击返回确认
-        while 1:
-            self.screenshot()
-            if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5):
-                continue
-            if self.appear(self.I_FALSE):
-                break
-        logger.info(f"Click {self.I_UI_CONFIRM.name}")
+            # 点击失败确认
+            self.wait_until_appear(self.I_FALSE, wait_time=10)
+            false_timer = Timer(self._ui_transition_timeout(20)).start()
+            while 1:
+                self.screenshot()
+                if false_timer.reached():
+                    from module.exception import TaskRecoveryFailed
+                    raise TaskRecoveryFailed('GeneralBattle retreat false-banner dismiss timeout')
+                if self.appear_then_click(self.I_FALSE, interval=1.5):
+                    continue
+                if not self.appear(self.I_FALSE):
+                    break
+            logger.info(f"Click {self.I_FALSE.name}")
 
-        # 点击失败确认
-        self.wait_until_appear(self.I_FALSE)
-        while 1:
-            self.screenshot()
-            if self.appear_then_click(self.I_FALSE, interval=1.5):
-                continue
-            if not self.appear(self.I_FALSE):
-                break
-        logger.info(f"Click {self.I_FALSE.name}")
-
-        return True
+            confirm = getattr(self.device, 'confirm_task_round_progress', None)
+            if callable(confirm):
+                confirm()
+            return True
+        finally:
+            self.device._time_critical_clicks = previous_time_critical
 
     def exit_battle(self, skip_first: bool = False) -> bool:
         """

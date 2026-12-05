@@ -3,6 +3,7 @@
 # github https://github.com/runhey
 import time
 import re
+from datetime import datetime, timedelta
 from cached_property import cached_property
 
 from tasks.base_task import BaseTask
@@ -162,6 +163,12 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         # 开始循环
         success = True
         last_battle = True  # 记录上一次战斗的结果
+        page_inspected = False
+        page_retreated = False
+        page_retreat_target = 4 if con.raid_config.exit_four else 0
+        attacked_slots: set[int] = set()
+        demote_cycles = 0
+        max_demote_cycles = 6
         # 更改循环顺序
         while 1:
             self.screenshot()
@@ -169,6 +176,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             if self.appear(self.I_UI_CONFIRM):
                 logger.info("Pop-up detected: Refresh Confirmation. Clicking Confirm.")
                 self.appear_then_click(self.I_UI_CONFIRM, interval=1.5)
+                attacked_slots.clear()
+                page_inspected = False
+                page_retreated = False
                 continue
             # 检查票数
             if not self.check_ticket(con.raid_config.number_base):
@@ -184,6 +194,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 if con.raid_config.when_attack_fail == WhenAttackFail.CONTINUE:
                     logger.info('No one can attack and then refresh')
                     if self.check_refresh():
+                        attacked_slots.clear()
+                        page_inspected = False
+                        page_retreated = False
                         continue
                     else:
                         success = False
@@ -197,20 +210,54 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                         self.appear_then_click(self.I_UI_CONFIRM, interval=2)
                     success = False
                     break
-            # 判断是不是左上角第一个
+
+            # 检测是否因打满 9 张自动翻到新的一页
+            if index in attacked_slots or len(attacked_slots) >= 9:
+                logger.info('Detected new RealmRaid page after full clear')
+                attacked_slots.clear()
+                page_inspected = False
+                page_retreated = False
+
+            # 页面首次检测对手等级：高于 target_level 自动退8刷新降级，保持 57 级对手
+            keep_level = bool(getattr(con.raid_config, 'keep_level_enable', False))
+            target_level = int(getattr(con.raid_config, 'target_level', 57))
+            if not page_inspected:
+                if keep_level:
+                    levels = self.detect_opponent_levels(frog=frog)
+                    action, retreat_num = self.evaluate_level_action(
+                        levels=levels,
+                        target_level=target_level,
+                        exit_four=bool(con.raid_config.exit_four),
+                    )
+                    logger.info(
+                        f'RealmRaid opponent levels={levels}, target<={target_level}, '
+                        f'action={action}, retreat={retreat_num}'
+                    )
+                    if action == 'demote' and demote_cycles < max_demote_cycles:
+                        demote_status = self._perform_demote_cycle(con, index)
+                        if demote_status == 'refreshed':
+                            demote_cycles += 1
+                            attacked_slots.clear()
+                            page_inspected = False
+                            page_retreated = False
+                            time.sleep(1.0)
+                            continue
+                        if demote_status == 'deferred':
+                            return
+                        # 若刷新意外未就绪，退化为当页退6保级，避免死循环
+                        page_retreat_target = 6
+                    else:
+                        page_retreat_target = retreat_num
+                else:
+                    page_retreat_target = 4 if con.raid_config.exit_four else 0
+                page_inspected = True
+
             lock_before = con.general_battle_config.lock_team_enable
-            if index == 1:
-                logger.info('Now is the first one')
-                if con.raid_config.exit_four:
-                    logger.info('Exit four enable')
-                    self.fire(index)
-                    self.run_general_battle_back(con.general_battle_config, exit_four=True)
-                    self.fire(index)
-                    self.run_general_battle_back(con.general_battle_config, exit_four=True)
-                    self.fire(index)
-                    self.run_general_battle_back(con.general_battle_config, exit_four=True)
-                    self.fire(index)
-                    self.run_general_battle_back(con.general_battle_config, exit_four=True)
+            # 每页首个进攻目标执行退4（或轻微超限退6），确保不依赖左上角第1格也稳定保级
+            if not page_retreated and page_retreat_target > 0:
+                logger.info(f'Execute {page_retreat_target} retreats on slot {index} to hold level <= {target_level}')
+                self.retreat_n_times(index, page_retreat_target, con.general_battle_config)
+                page_retreated = True
             elif self.check_medal_is_frog(frog, medal, index):
                 # 如果挑战的这只是呱太的话，就要把锁定改为不锁定
                 con.general_battle_config.lock_team_enable = False
@@ -218,14 +265,23 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             last_battle = self.run_general_battle(con.general_battle_config)
             if lock_before:
                 con.general_battle_config.lock_team_enable = lock_before
+            if last_battle:
+                attacked_slots.add(index)
             # 检查是否每三次领一个奖励
             if self.reward_detect_click(False):
                 logger.info('Rewards of three wins')
+                if len(attacked_slots) >= 9:
+                    attacked_slots.clear()
+                    page_inspected = False
+                    page_retreated = False
                 continue
             # 刷新 >> 如果勾选了三次刷新并且到达了三次，就刷新
             if con.raid_config.three_refresh and self.appear(self.I_RR_THREE, threshold=0.8):
                 logger.info('Three refresh')
                 if self.check_refresh():
+                    attacked_slots.clear()
+                    page_inspected = False
+                    page_retreated = False
                     continue
                 else:
                     success = False
@@ -234,6 +290,9 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             if not last_battle and con.raid_config.when_attack_fail == WhenAttackFail.REFRESH:
                 logger.info('Battle lost and then refresh')
                 if self.check_refresh():
+                    attacked_slots.clear()
+                    page_inspected = False
+                    page_retreated = False
                     continue
                 else:
                     success = False
@@ -428,6 +487,125 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             logger.info(f'Find frog medal [{target}]')
             return True
         return False
+
+    @property
+    def _level_ocr_rules(self) -> tuple:
+        return (
+            self.O_FROG_1, self.O_FROG_2, self.O_FROG_3,
+            self.O_FROG_4, self.O_FROG_5, self.O_FROG_6,
+            self.O_FROG_7, self.O_FROG_8, self.O_FROG_9,
+        )
+
+    def detect_opponent_levels(self, frog: bool = False, screenshot: bool = True) -> list[int]:
+        """识别当前 3x3 个人突破面板中各结界卡的对手等级（过滤无效值与呱太 20 级卡）。"""
+        if screenshot:
+            self.screenshot()
+        levels: list[int] = []
+        for idx, ocr_rule in enumerate(self._level_ocr_rules, start=1):
+            raw = ocr_rule.ocr(self.device.image)
+            try:
+                lv = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if not (1 <= lv <= 60):
+                continue
+            if frog and idx >= 7 and lv == 20:
+                continue
+            levels.append(lv)
+        return levels
+
+    @staticmethod
+    def evaluate_level_action(levels: list[int], target_level: int = 57, exit_four: bool = True) -> tuple[str, int]:
+        """根据当前页面对手等级决定保级/降级策略:
+
+        - ``('demote', 8)``: >=2 张高于 target_level 或最高高于 target_level+2 -> 退8次后刷新降级（0耗票）
+        - ``('retreat_six', 6)``: 仅 1 张轻微升到 target_level+1 -> 当页退6打9温和拉回
+        - ``('keep', 4|0)``: 全员 <= target_level -> 当页首张退4打9稳定维持 57 级
+        """
+        if not levels:
+            return ('keep', 4 if exit_four else 0)
+        over = [lv for lv in levels if lv > target_level]
+        if len(over) >= 2 or (over and max(over) >= target_level + 2):
+            return ('demote', 8)
+        if len(over) == 1 and max(over) == target_level + 1:
+            return ('retreat_six', 6)
+        return ('keep', 4)
+
+    def retreat_n_times(self, order: int, count: int, battle_config) -> None:
+        """在指定结界卡上连续进入并秒退 *count* 次（个人突破秒退不消耗突破券）。"""
+        for step in range(count):
+            logger.info(f'RealmRaid retreat {step + 1}/{count} on slot {order}')
+            self.fire(order)
+            self.run_general_battle_back(battle_config, exit_four=True)
+
+    def _get_refresh_cooldown_seconds(self) -> float:
+        """读取刷新按钮剩余冷却秒数（未识别到合法倒计时时兜底返回 180s）。"""
+        raw = self.O_FRESH_TIME.ocr(self.device.image)
+        if isinstance(raw, timedelta):
+            sec = raw.total_seconds()
+            if 0 < sec <= 310:
+                return sec
+        return 180.0
+
+    def _wait_refresh_ready(self, max_wait_seconds: float) -> bool:
+        """当刷新冷却较短时原地安全等待刷新按钮就绪。"""
+        wait_timer = Timer(max(5.0, float(max_wait_seconds) + 5.0)).start()
+        while not wait_timer.reached():
+            self.screenshot()
+            if self.appear(self.I_FRESH):
+                return True
+            clear_stuck = getattr(self.device, 'stuck_record_clear', None)
+            if callable(clear_stuck):
+                clear_stuck()
+            confirm = getattr(self.device, 'confirm_task_round_progress', None)
+            if callable(confirm):
+                confirm()
+            self.device.sleep(3.0)
+        self.screenshot()
+        return bool(self.appear(self.I_FRESH))
+
+    def _perform_demote_cycle(self, con: RealmRaid, order: int) -> str:
+        """执行一轮 退8+刷新 降级流程。
+
+        Returns:
+            ``'refreshed'``: 已完成退8并成功刷新页面
+            ``'deferred'``: 刷新冷却过长，已挂起任务到冷却结束后继续并抛出 TaskEnd
+            ``'fallback'``: 刷新未成功，交由上层退化处理
+        """
+        self.screenshot()
+        if not self.appear(self.I_FRESH):
+            cd_sec = self._get_refresh_cooldown_seconds()
+            if cd_sec > 120.0:
+                resume_at = datetime.now().replace(microsecond=0) + timedelta(seconds=int(cd_sec) + 3)
+                logger.info(
+                    f'RealmRaid demote needs refresh but CD={cd_sec:.0f}s (>120s); '
+                    f'deferring RealmRaid until {resume_at}'
+                )
+                self.ui_click(self.I_BACK_RED, self.I_CHECK_EXPLORATION)
+                self.goto_page(page_main)
+                self.set_next_run(task='RealmRaid', target=resume_at, server=False)
+                raise TaskEnd
+
+        logger.info(f'RealmRaid auto-demote: retreating 8 times on slot {order} before refresh')
+        self.retreat_n_times(order, 8, con.general_battle_config)
+        self.screenshot()
+        if not self.appear(self.I_FRESH):
+            cd_sec = self._get_refresh_cooldown_seconds()
+            if cd_sec <= 95.0:
+                logger.info(f'Waiting {cd_sec:.0f}s for refresh button to finish cooldown')
+                self._wait_refresh_ready(cd_sec)
+            else:
+                resume_at = datetime.now().replace(microsecond=0) + timedelta(seconds=int(cd_sec) + 3)
+                logger.info(f'Refresh still in CD ({cd_sec:.0f}s) after 8 retreats; deferring until {resume_at}')
+                self.ui_click(self.I_BACK_RED, self.I_CHECK_EXPLORATION)
+                self.goto_page(page_main)
+                self.set_next_run(task='RealmRaid', target=resume_at, server=False)
+                raise TaskEnd
+
+        if self.check_refresh(False):
+            logger.info('RealmRaid auto-demote refresh succeeded')
+            return 'refreshed'
+        return 'fallback'
 
     def _click_soul_raid_if_present(self, interval: float = 1.5) -> bool:
         if not self.appear(self.I_SOUL_RAID, threshold=0.7):

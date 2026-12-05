@@ -600,9 +600,24 @@ class Minitouch(Connection):
 
     @retry
     def swipe_minitouch(self, p1, p2):
-        points = insert_swipe(p0=p1, p3=p2)
+        device_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'device', None)
+        human_enabled = True if device_cfg is None else bool(getattr(device_cfg, 'human_click_enabled', True))
         builder = self.minitouch_builder
+        if human_enabled:
+            from module.device.human_click import plan_bezier_swipe
+            planned = plan_bezier_swipe(p1, p2)
+            pressure = self._humanized_pressure()
+            builder.down(*planned[0][0], pressure=pressure).commit().wait(max(6, int(round(planned[0][1] * 1000))))
+            self.minitouch_send()
+            for point, dt in planned[1:]:
+                step_pressure = max(20, min(100, pressure + random.randint(-5, 5)))
+                builder.move(*point, pressure=step_pressure).commit().wait(max(5, int(round(dt * 1000))))
+            self.minitouch_send()
+            builder.up().commit()
+            self.minitouch_send()
+            return
 
+        points = insert_swipe(p0=p1, p3=p2)
         builder.down(*points[0]).commit()
         self.minitouch_send()
 

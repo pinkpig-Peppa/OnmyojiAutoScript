@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import hashlib
 import math
 import random
 import time
@@ -16,6 +17,16 @@ import time
 
 _last_sample = ContextVar('human_click_sample', default=None)
 _task_generation = ContextVar('human_click_task', default=0)
+_account_bias_seed = ContextVar('human_click_account_seed', default='')
+
+
+def set_account_bias_seed(seed: str) -> None:
+    """Bind a deterministic per-account seed (e.g. config_name:serial) for habitual click offsets."""
+    _account_bias_seed.set(str(seed or ''))
+
+
+def get_account_bias_seed() -> str:
+    return _account_bias_seed.get()
 
 
 def reset_task():
@@ -58,8 +69,24 @@ class TargetBox:
         return max(1.0, min(self.w, self.h))
 
 
+def habitual_mean(box: TargetBox, key: str = '', seed: str | None = None) -> tuple[float, float]:
+    """Compute a deterministic per-account habitual hotspot inside [0.28..0.72] of *box*.
+
+    When no account seed is active, falls back to the geometric center ``(box.cx, box.cy)``.
+    """
+    effective_seed = _account_bias_seed.get() if seed is None else str(seed)
+    if not effective_seed:
+        return box.cx, box.cy
+    payload = f'{effective_seed}|{key}|{box.x:.2f},{box.y:.2f},{box.w:.2f},{box.h:.2f}'.encode('utf-8')
+    digest = hashlib.sha256(payload).digest()
+    fx = 0.28 + (int.from_bytes(digest[0:4], 'big') / 0xFFFFFFFF) * 0.44
+    fy = 0.28 + (int.from_bytes(digest[4:8], 'big') / 0xFFFFFFFF) * 0.44
+    return box.x + box.w * fx, box.y + box.h * fy
+
+
 def sample_point(box: TargetBox, sigma_frac: float = 0.28,
-                 rng: random.Random | None = None) -> tuple[int, int]:
+                 rng: random.Random | None = None, *,
+                 key: str = '', seed: str | None = None) -> tuple[int, int]:
     """Draw a truncated Gaussian point without ever leaving *box*."""
     rng = rng or random
     if not math.isfinite(sigma_frac) or sigma_frac <= 0:
@@ -68,14 +95,15 @@ def sample_point(box: TargetBox, sigma_frac: float = 0.28,
     top, bottom = math.ceil(box.y), math.ceil(box.y + box.h) - 1
     if left > right or top > bottom:
         raise ValueError(f'TargetBox contains no integer pixel: {box}')
+    mx, my = habitual_mean(box, key=key, seed=seed)
     sx = max(1.0, box.w * sigma_frac)
     sy = max(1.0, box.h * sigma_frac)
     for _ in range(96):
-        x, y = round(rng.gauss(box.cx, sx)), round(rng.gauss(box.cy, sy))
+        x, y = round(rng.gauss(mx, sx)), round(rng.gauss(my, sy))
         if left <= x <= right and top <= y <= bottom:
             _last_sample.set(((x, y), box.min_side))
             return x, y
-    point = min(right, max(left, round(box.cx))), min(bottom, max(top, round(box.cy)))
+    point = min(right, max(left, round(mx))), min(bottom, max(top, round(my)))
     _last_sample.set((point, box.min_side))
     return point
 
@@ -131,6 +159,74 @@ def plan_move(start: tuple[float, float], target: tuple[float, float], width: fl
         [(point, total * 0.82 / len(main)) for point in main]
         + [(point, total * 0.18 / len(correction)) for point in correction]
     )
+
+
+def plan_bezier_swipe(
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    duration: float = 0.28,
+    n: int | None = None,
+    bow: float = 0.12,
+    bounds: tuple[int, int, int, int] | None = (0, 0, 1279, 719),
+    rng: random.Random | None = None,
+) -> list[tuple[tuple[int, int], float]]:
+    """Plan a curved, variable-speed cubic-Bezier touch/drag swipe trajectory.
+
+    Combines dual randomized control points with minimum-jerk parameterization
+    (dense slow start -> fast middle -> decelerating settle at end) and subtle
+    hand tremor so swipe paths are never collinear or constant-velocity.
+    """
+    rng = rng or random
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    distance = math.hypot(dx, dy)
+    total_dt = max(0.06, float(duration) * rng.uniform(0.90, 1.12))
+    steps = n if n is not None else max(8, min(32, int(round(distance / 18.0)) + 6))
+    if steps < 2:
+        steps = 2
+
+    if distance > 1e-6:
+        nx, ny = -dy / distance, dx / distance
+    else:
+        nx, ny = 0.0, 0.0
+    amp = min(42.0, distance * bow * rng.uniform(0.45, 1.35)) * rng.choice((-1.0, 1.0))
+    t1 = rng.uniform(0.24, 0.36)
+    t2 = rng.uniform(0.66, 0.78)
+    c1 = (x0 + dx * t1 + nx * amp, y0 + dy * t1 + ny * amp)
+    amp2 = amp * rng.uniform(0.35, 0.85)
+    c2 = (x0 + dx * t2 + nx * amp2, y0 + dy * t2 + ny * amp2)
+
+    def _clamp(px: float, py: float) -> tuple[int, int]:
+        ix, iy = int(round(px)), int(round(py))
+        if bounds is not None:
+            min_x, min_y, max_x, max_y = bounds
+            ix = min(max_x, max(min_x, ix))
+            iy = min(max_y, max(min_y, iy))
+        return ix, iy
+
+    raw_points: list[tuple[int, int]] = []
+    weights: list[float] = []
+    for idx in range(steps + 1):
+        u_lin = idx / steps
+        s = min_jerk(u_lin)
+        u = 1.0 - s
+        px = u ** 3 * x0 + 3 * u ** 2 * s * c1[0] + 3 * u * s ** 2 * c2[0] + s ** 3 * x1
+        py = u ** 3 * y0 + 3 * u ** 2 * s * c1[1] + 3 * u * s ** 2 * c2[1] + s ** 3 * y1
+        if 0 < idx < steps:
+            px += rng.gauss(0.0, 0.75)
+            py += rng.gauss(0.0, 0.75)
+        raw_points.append(_clamp(px, py))
+        # Ease-in / fast-middle / ease-out dwell profile (extra settle on tail avoids fling overshoot)
+        edge_factor = 1.0 + 0.85 * (2.0 * abs(u_lin - 0.5)) ** 2
+        if idx >= steps - 1:
+            edge_factor *= 1.45
+        weights.append(edge_factor * rng.uniform(0.88, 1.12))
+
+    raw_points[0] = _clamp(x0, y0)
+    raw_points[-1] = _clamp(x1, y1)
+    weight_sum = sum(weights) or 1.0
+    return [(pt, total_dt * w / weight_sum) for pt, w in zip(raw_points, weights)]
 
 
 def sample_interval(median: float = 0.50, sigma: float = 0.35, floor: float = 0.10,
