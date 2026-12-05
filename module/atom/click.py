@@ -111,7 +111,7 @@ class RuleClick:
             rules[key] = {'recent': [], 'count': 0}
         rule_state = rules[key]
 
-        click_x, click_y = sample_point(TargetBox(x, y, width, height))
+        click_x, click_y = sample_point(TargetBox(x, y, width, height), key=self.name)
         recent = rule_state['recent']
         recent.append((click_x, click_y))
         del recent[:-self._recent_limit]
@@ -290,3 +290,36 @@ class RuleClickExclude(RuleClick):
         if not matched:
             raise ValueError(f'No excluded click matches areas: {areas!r}')
         return random.choice(matched).coord()
+
+
+class RuleClickErgonomic(RuleClickExclude):
+    """Ergonomic dual-side thumb-band click sampler for battle settlement screens.
+
+    Models natural two-handed phone/tablet holding posture instead of full-screen uniform noise:
+    - Right thumb comfort band: x in [1198..1266), y in [140..630) (weight 0.50)
+    - Left-upper thumb comfort band: x in [16..84), y in [140..310) (weight 0.25)
+    - Left-lower thumb comfort band: x in [16..92), y in [390..548) (weight 0.25)
+    """
+
+    THUMB_BANDS: tuple[tuple[tuple[int, int, int, int], float], ...] = (
+        ((1198, 140, 68, 490), 0.50),
+        ((16, 140, 68, 170), 0.25),
+        ((16, 390, 76, 158), 0.25),
+    )
+
+    def coord(self, rng: random.Random | None = None) -> tuple[int, int]:
+        chooser = rng or random
+        bands = [band for band, _ in self.THUMB_BANDS]
+        weights = [weight for _, weight in self.THUMB_BANDS]
+        for _ in range(24):
+            bx, by, bw, bh = chooser.choices(bands, weights=weights, k=1)[0]
+            px, py = sample_point(
+                TargetBox(bx, by, bw, bh),
+                sigma_frac=0.26,
+                rng=chooser,
+                key=f'{self.name}:{bx},{by}',
+            )
+            if 0 <= px < self.SCREEN_WIDTH and 0 <= py < self.SCREEN_HEIGHT and not self._is_excluded(px, py):
+                self._record_task_click((px, py))
+                return px, py
+        return super().coord()

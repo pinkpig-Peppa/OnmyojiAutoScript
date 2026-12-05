@@ -31,6 +31,18 @@ class RaidConfig(BaseModel):
     number_attack: int = Field(title='Number Attack', default=30, le=30, ge=1, description='number_attack_help')
     number_base: int = Field(title='Number Base', default=0, le=20, ge=0, description='number_base_help')
     exit_four: bool = Field(title='Exit Four', default=True, description='exit_four_help')
+    keep_level_enable: bool = Field(
+        title='Keep Level Enable',
+        default=True,
+        description='保持目标对手等级（高于目标等级自动退8刷新降级，同级页首张自动退4保级）',
+    )
+    target_level: int = Field(
+        title='Target Level',
+        default=57,
+        ge=1,
+        le=60,
+        description='个人突破期望保持的对手最高等级（默认 57 级）',
+    )
     order_attack: str = Field(title='Order Attack', default='5 > 4 > 3 > 2 > 1 > 0', description='order_attack_help')
     three_refresh: bool = Field(title='Three Refresh', default=False, description='three_refresh_help')
     when_attack_fail: WhenAttackFail = Field(title='WhenAttackFail', default=WhenAttackFail.REFRESH, description='when_attack_fail_help')

@@ -89,7 +89,7 @@ from cached_property import cached_property
 
 from module.logger import logger
 from module.base.timer import Timer
-from module.atom.click import RuleClickExclude
+from module.atom.click import RuleClickErgonomic, RuleClickExclude
 from module.atom.image import RuleImage
 from module.base.utils import get_color, color_similar
 
@@ -206,7 +206,9 @@ class OptionGreenDefault:
 
 @dataclass
 class OptionRedDefault:
-    pass
+    red_enable: bool = False
+    red_roi: tuple[int, int, int, int] = (585, 135, 110, 125)
+    max_attempts: int = 2
 
 
 @dataclass
@@ -394,6 +396,7 @@ class PerBattleInterrupt:
 class PerBattleSuccess:
     click_stage_1: RuleClickExclude | None = None
     click_stage_2: RuleClickExclude | None = None
+    win_settle_timer: Timer | None = None
 
     @classmethod
     def reward_exclude_click(
@@ -408,7 +411,7 @@ class PerBattleSuccess:
             if click is None:
                 raise ValueError(f'Unknown success exclusion click: {area!r}')
             inputs.append(click)
-        return RuleClickExclude(inputs, name=name)
+        return RuleClickErgonomic(inputs, name=name)
 
 
 @dataclass
@@ -440,7 +443,8 @@ class PerBattleGreen:
 
 @dataclass
 class PerBattleRed:
-    pass
+    done: bool = False
+    attempts: int = 0
 
 
 @dataclass
@@ -1181,7 +1185,17 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_2 = PerBattleSuccess.reward_exclude_click(self, pri.options.excludes_2, name='reward_exclude_click_2')
 
         if self.appear_then_click(self.I_WIN, interval=0.8):
-            self.click(state.click_stage_1)
+            if state.win_settle_timer is None:
+                state.win_settle_timer = Timer(3.5, count=2).start()
+            else:
+                state.win_settle_timer.reset()
+            if not any([
+                self.appear(self.I_GREED_GHOST),
+                self.appear(self.I_REWARD),
+                self.appear(self.I_REWARD_GOLD),
+                self.appear(self.I_REWARD_GOLD_SNAKE_SKIN),
+            ]):
+                self.click(state.click_stage_1)
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
             self.appear(self.I_GREED_GHOST),
@@ -1190,6 +1204,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             self.appear(self.I_REWARD_GOLD_SNAKE_SKIN)
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
+            if (state.win_settle_timer is not None
+                    and state.win_settle_timer.reached()
+                    and not self.appear(self.I_WIN)
+                    and not self.is_in_battle(is_screenshot=False)):
+                logger.info('Win battle (reward settled after GB_WIN)')
+                pub.per_battle.success = BattleResult.SUCCESS
+                return runtime.hook_enabled_update(
+                    enable=('completion',),
+                    disable=tuple(['success', 'failure']),
+                )
             return HookSignal.CONTINUE
         logger.info('Win battle')
         timer = Timer(20).start()
@@ -1392,9 +1416,48 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             disable=('preset',),
         )
 
+    @staticmethod
+    def _sample_bw_hitbox(base_roi: tuple[float, float, float, float], key: str, attempt: int = 0) -> tuple[int, int]:
+        from module.device.human_click import TargetBox, sample_point
+        bx, by, bw, bh = (float(v) for v in base_roi)
+        if attempt > 0:
+            bx = max(8.0, min(1272.0 - bw, bx + random.uniform(-6.0, 6.0)))
+            by = max(8.0, min(712.0 - bh, by + random.uniform(-5.0, 5.0)))
+        return sample_point(TargetBox(bx, by, max(8.0, bw), max(8.0, bh)), sigma_frac=0.25, key=key)
+
+    @staticmethod
+    def _name_box_to_bw_roi(area_roi: list | tuple, box) -> tuple[float, float, float, float]:
+        xs = [float(pt[0]) for pt in box]
+        ys = [float(pt[1]) for pt in box]
+        min_x, max_x = min(xs), max(xs)
+        _, max_y = min(ys), max(ys)
+        width = max(30.0, min(92.0, (max_x - min_x) * 0.95))
+        height = 46.0
+        cx = float(area_roi[0]) + (min_x + max_x) / 2.0
+        top = float(area_roi[1]) + max_y + 8.0
+        return (
+            max(8.0, min(1272.0 - width, cx - width / 2.0)),
+            max(8.0, min(712.0 - height, top)),
+            width,
+            height,
+        )
+
+    def _green_marker_bw_visible(self) -> bool:
+        for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM'):
+            marker = getattr(self, attr, None)
+            if marker is not None and self.appear(marker):
+                return True
+        return False
+
+    def _has_green_marker_bw_assets(self) -> bool:
+        return any(
+            getattr(self, attr, None) is not None
+            for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM')
+        )
+
     def _bw_green_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         """
-        绿标：标记己方式神，每场战斗只执行一次
+        绿标：标记己方式神，每场战斗只执行一次（支持受击框习惯采样与检测重试）
         """
         pri_options = pri.options if isinstance(pri.options, OptionGreenDefault) else None
         state = pri.per_battle if isinstance(pri.per_battle, PerBattleGreen) else None
@@ -1406,8 +1469,9 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                 disable=('green',),
             )
 
-        # 等待那个准备的消失
-        while 1:
+        # 有界等待准备按钮消失
+        prep_wait = Timer(15).start()
+        while not prep_wait.reached():
             self.screenshot()
             if not self.appear(self.I_PREPARE_HIGHLIGHT):
                 break
@@ -1417,41 +1481,45 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             if not name:
                 logger.warning("Green mark name is empty")
             else:
+                from module.ocr.hanzi_similarity import text_similarity
                 timeout_timer = Timer(6).start()
                 best = {
                     'name': '',
-                    'x': -1,
-                    'y': -1,
+                    'roi': None,
                     'similarity': 0.0,
                 }
                 while not timeout_timer.reached():
                     self.screenshot()
                     results = self.O_GREEN_MARK_AREA.detect_and_ocr(self.device.image)
                     for ret in results:
-                        similarity = difflib.SequenceMatcher(
-                            None,
-                            ret.ocr_text,
-                            name,
-                        ).ratio()
+                        similarity = max(
+                            difflib.SequenceMatcher(None, ret.ocr_text, name).ratio(),
+                            text_similarity(ret.ocr_text, name),
+                        )
                         if similarity > best['similarity']:
-                            x = self.O_GREEN_MARK_AREA.roi[0] + ret.box[0, 0] + 5
-                            y = self.O_GREEN_MARK_AREA.roi[1] + ret.box[0, 1] + 30
                             best = {
                                 'name': ret.ocr_text,
-                                'x': min(1279, x),
-                                'y': min(719, y),
+                                'roi': self._name_box_to_bw_roi(self.O_GREEN_MARK_AREA.roi, ret.box),
                                 'similarity': similarity,
                             }
-                    if best['similarity'] > 0.5:
+                    if best['similarity'] > 0.5 and best['roi'] is not None:
                         logger.info(
                             f'Green name success, text: {best["name"]}'
                             f'[{best["similarity"]:.2f}]'
                         )
-                        self.device.click(
-                            best['x'],
-                            best['y'],
-                            control_name=best['name'],
-                        )
+                        for attempt in range(2):
+                            gx, gy = self._sample_bw_hitbox(
+                                best['roi'],
+                                key=f'GREEN_NAME:{name}',
+                                attempt=attempt,
+                            )
+                            self.device.click(gx, gy, control_name=best['name'])
+                            if not self._has_green_marker_bw_assets() or attempt == 1:
+                                break
+                            time.sleep(0.35)
+                            self.screenshot()
+                            if self._green_marker_bw_visible() or not self.is_in_real_battle(False):
+                                break
                         break
                 else:
                     logger.warning(
@@ -1459,32 +1527,31 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                         f'[{best["similarity"]:.2f}]'
                     )
         else:
-            x, y = None, None
-            match pri_options.green_mark:
-                case GreenMarkType.GREEN_LEFT1:
-                    x, y = self.C_GREEN_LEFT_1.coord()
-                    logger.info("Green left 1")
-                case GreenMarkType.GREEN_LEFT2:
-                    x, y = self.C_GREEN_LEFT_2.coord()
-                    logger.info("Green left 2")
-                case GreenMarkType.GREEN_LEFT3:
-                    x, y = self.C_GREEN_LEFT_3.coord()
-                    logger.info("Green left 3")
-                case GreenMarkType.GREEN_LEFT4:
-                    x, y = self.C_GREEN_LEFT_4.coord()
-                    logger.info("Green left 4")
-                case GreenMarkType.GREEN_LEFT5:
-                    x, y = self.C_GREEN_LEFT_5.coord()
-                    logger.info("Green left 5")
-                case GreenMarkType.GREEN_MAIN:
-                    x, y = self.C_GREEN_MAIN.coord()
-                    logger.info("Green main")
-
-            # 判断有无坐标的偏移
-            self.appear_then_click(self.I_LOCAL)
-            time.sleep(0.3)
-            # 点击绿标
-            self.device.click(x, y)
+            rule_map = {
+                GreenMarkType.GREEN_LEFT1: (self.C_GREEN_LEFT_1, "Green left 1"),
+                GreenMarkType.GREEN_LEFT2: (self.C_GREEN_LEFT_2, "Green left 2"),
+                GreenMarkType.GREEN_LEFT3: (self.C_GREEN_LEFT_3, "Green left 3"),
+                GreenMarkType.GREEN_LEFT4: (self.C_GREEN_LEFT_4, "Green left 4"),
+                GreenMarkType.GREEN_LEFT5: (self.C_GREEN_LEFT_5, "Green left 5"),
+                GreenMarkType.GREEN_MAIN: (self.C_GREEN_MAIN, "Green main"),
+            }
+            rule_click, label = rule_map.get(pri_options.green_mark, (self.C_GREEN_MAIN, "Green main"))
+            logger.info(label)
+            if self.appear_then_click(self.I_LOCAL):
+                time.sleep(0.3)
+            for attempt in range(2):
+                gx, gy = self._sample_bw_hitbox(
+                    rule_click.roi_front,
+                    key=f'GREEN:{rule_click.name}',
+                    attempt=attempt,
+                )
+                self.device.click(gx, gy, control_name=rule_click.name)
+                if not self._has_green_marker_bw_assets() or attempt == 1:
+                    break
+                time.sleep(0.35)
+                self.screenshot()
+                if self._green_marker_bw_visible() or not self.is_in_real_battle(False):
+                    break
         state.done = True
         self.refresh_long_time()
         return runtime.hook_enabled_update(
@@ -1494,15 +1561,32 @@ class BattleWait(BaseTask, GeneralBattleAssets):
 
     def _bw_red_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         """
-        红标：点击对手的式神，暂为空壳
+        红标：对敌方主怪/指定受击框进行账号习惯采样与检测重试标记
         """
-        state = pri.per_battle
+        pri_options = pri.options if isinstance(pri.options, OptionRedDefault) else None
+        state = pri.per_battle if isinstance(pri.per_battle, PerBattleRed) else pri.per_battle
+        if pri_options is None or not getattr(pri_options, 'red_enable', False) or getattr(state, 'done', False):
+            if state is not None:
+                state.done = True
+            return runtime.hook_enabled_update(
+                enable=(),
+                disable=('red',),
+            )
 
-        state.done = True
-        return runtime.hook_enabled_update(
-            enable=(),
-            disable=('red',),
-        )
+        boss_ocr = getattr(self, 'O_BOSS_MARK', None)
+        if boss_ocr is not None and self.ocr_appear(boss_ocr):
+            state.done = True
+            logger.info('Red mark verified via O_BOSS_MARK')
+            return runtime.hook_enabled_update(enable=(), disable=('red',))
+
+        attempt = int(getattr(state, 'attempts', 0))
+        rx, ry = self._sample_bw_hitbox(pri_options.red_roi, key='RED_MARK_TARGET', attempt=attempt)
+        self.device.click(rx, ry, control_name='red_mark_target')
+        state.attempts = attempt + 1
+        if boss_ocr is None or state.attempts >= max(1, int(pri_options.max_attempts)):
+            state.done = True
+            return runtime.hook_enabled_update(enable=(), disable=('red',))
+        return HookSignal.BUSY
 
     def _bw_echo_default(self, pub: PublicContext, pri: PrivateContext) -> HookSignal:
         """
@@ -1538,6 +1622,10 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             state.click_stage_1 = PerBattleSuccess.reward_exclude_click(self, options.excludes_1, name='success_exclude_click')
         action_click = state.click_stage_1
         if self.appear_then_click(self.I_WIN, interval=0.8):
+            if state.win_settle_timer is None:
+                state.win_settle_timer = Timer(3.5, count=2).start()
+            else:
+                state.win_settle_timer.reset()
             return HookSignal.CONTINUE
         appear_ghost, appear_reward, appear_gold, appear_skin = (
             self.appear(self.I_GREED_GHOST),
@@ -1546,6 +1634,16 @@ class BattleWait(BaseTask, GeneralBattleAssets):
             self.appear(self.I_REWARD_GOLD_SNAKE_SKIN)
         )
         if not any([appear_ghost, appear_reward, appear_gold, appear_skin]):
+            if (state.win_settle_timer is not None
+                    and state.win_settle_timer.reached()
+                    and not self.appear(self.I_WIN)
+                    and not self.is_in_battle(is_screenshot=False)):
+                logger.info('Win battle (reward settled after GB_WIN)')
+                pub.per_battle.success = BattleResult.SUCCESS
+                return runtime.hook_enabled_update(
+                    enable=('completion',),
+                    disable=tuple(['success', 'failure']),
+                )
             return HookSignal.CONTINUE
         logger.info('Win battle')
         timer = Timer(20).start()

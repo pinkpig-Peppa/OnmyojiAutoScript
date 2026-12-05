@@ -101,35 +101,36 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         ryou_toppa_success_penetration = False
         ryou_toppa_admin_flag = False
         # 点击突破
-        enter_timer = Timer(self._ui_transition_timeout(30)).start()
-        while 1:
-            self.screenshot()
-            if enter_timer.reached():
-                from module.exception import TaskRecoveryFailed
-                raise TaskRecoveryFailed('RyouToppa enter toppa tab timeout')
-            if self.appear_then_click(RealmRaidAssets.I_REALM_RAID, interval=1):
-                continue
-            if self.appear(self.I_REAL_RAID_REFRESH, threshold=0.8):
-                if self.appear_then_click(self.I_RYOU_TOPPA, interval=1):
+        with self._time_critical():
+            enter_timer = Timer(self._ui_transition_timeout(30)).start()
+            while 1:
+                self.screenshot()
+                if enter_timer.reached():
+                    from module.exception import TaskRecoveryFailed
+                    raise TaskRecoveryFailed('RyouToppa enter toppa tab timeout')
+                if self.appear_then_click(RealmRaidAssets.I_REALM_RAID, interval=1):
                     continue
-            # 攻破阴阳寮，说明寮突已开，则退出
-            elif self.appear(self.I_SUCCESS_PENETRATION, threshold=0.8):
-                ryou_toppa_start_flag = True
-                ryou_toppa_success_penetration = True
-                break
-            # 出现选择寮突说明寮突未开
-            elif self.appear(self.I_SELECT_RYOU_BUTTON, threshold=0.8):
-                ryou_toppa_start_flag = False
-                ryou_toppa_admin_flag = True
-                break
-            # 出现晴明说明寮突未开
-            elif self.appear(self.I_NO_SELECT_RYOU, threshold=0.8):
-                ryou_toppa_start_flag = False
-                break
-            # 出现寮奖励， 说明寮突已开
-            elif self.appear(self.I_RYOU_REWARD, threshold=0.8) or self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
-                ryou_toppa_start_flag = True
-                break
+                if self.appear(self.I_REAL_RAID_REFRESH, threshold=0.8):
+                    if self.appear_then_click(self.I_RYOU_TOPPA, interval=1):
+                        continue
+                # 攻破阴阳寮，说明寮突已开，则退出
+                elif self.appear(self.I_SUCCESS_PENETRATION, threshold=0.8):
+                    ryou_toppa_start_flag = True
+                    ryou_toppa_success_penetration = True
+                    break
+                # 出现选择寮突说明寮突未开
+                elif self.appear(self.I_SELECT_RYOU_BUTTON, threshold=0.8):
+                    ryou_toppa_start_flag = False
+                    ryou_toppa_admin_flag = True
+                    break
+                # 出现晴明说明寮突未开
+                elif self.appear(self.I_NO_SELECT_RYOU, threshold=0.8):
+                    ryou_toppa_start_flag = False
+                    break
+                # 出现寮奖励， 说明寮突已开
+                elif self.appear(self.I_RYOU_REWARD, threshold=0.8) or self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
+                    ryou_toppa_start_flag = True
+                    break
 
         logger.attr('ryou_toppa_start_flag', ryou_toppa_start_flag)
         logger.attr('ryou_toppa_success_penetration', ryou_toppa_success_penetration)
@@ -293,8 +294,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             safe_pos_y = random.randint(320, 540)
             p1 = (safe_pos_x, safe_pos_y)
             p2 = (safe_pos_x, safe_pos_y - 101)
-            logger.info('Swipe %s -> %s, %s ' % (point2str(*p1), point2str(*p2), duration))
-            self.device.swipe_adb(p1, p2, duration=duration)
+            self.device.swipe(p1, p2, duration=duration, control_name='RYOU_FLUSH_SWIPE')
             time.sleep(2)
 
     def attack_area(self, index: int):
@@ -312,31 +312,46 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
 
 
         rcl = area_map[index].get("rule_click")
-        # # 点击攻击区域，等待攻击按钮出现。
-        # self.ui_click(rcl, stop=RealmRaidAssets.I_FIRE, interval=2)
         # 塔塔开！
-        click_failure_count = 0
-        while True:
-            self.screenshot()
-            if click_failure_count >= 5:
-                logger.warning("Click failure, check your click position")
-                return False
-            if not self.appear(self.I_TOPPA_RECORD, threshold=0.85):
-                time.sleep(1)
+        with self._time_critical():
+            click_failure_count = 0
+            attack_timer = Timer(self._ui_transition_timeout(30)).start()
+            while True:
                 self.screenshot()
-                if self.appear(self.I_TOPPA_RECORD, threshold=0.85):
-                    continue
-                logger.info("Start attach area [%s]" % str(index + 1))
-                return self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
+                if click_failure_count >= 5 or attack_timer.reached():
+                    logger.warning("Click failure or timeout, check your click position")
+                    return False
+                if not self.appear(self.I_TOPPA_RECORD, threshold=0.85):
+                    time.sleep(1)
+                    self.screenshot()
+                    if self.appear(self.I_TOPPA_RECORD, threshold=0.85):
+                        continue
+                    self.device.confirm_control_progress([rcl, RealmRaidAssets.I_FIRE])
+                    logger.info("Start attach area [%s]" % str(index + 1))
+                    return self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
 
-            if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=2, threshold=0.8):
-                click_failure_count += 1
-                continue
-            if self.click(rcl, interval=5):
-                # https://github.com/runhey/OnmyojiAutoScript/issues/1748
-                time.sleep(random.uniform(0, 0.3))
-                click_failure_count += 1
-                continue
+                prev = getattr(self.device, '_verified_click', None)
+                if self.appear(RealmRaidAssets.I_FIRE, threshold=0.8):
+                    if (prev and prev.get('name') == RealmRaidAssets.I_FIRE.name
+                            and not prev.get('changed')):
+                        logger.warning(
+                            'Area [%s] fire click had no response (possibly broken by guildmate), closing modal and skipping'
+                            % str(index + 1)
+                        )
+                        self.device.click(x=320, y=120, control_name='RYOU_CLOSE_MODAL')
+                        time.sleep(0.6)
+                        return False
+                    if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=2, threshold=0.8):
+                        click_failure_count += 1
+                        continue
+                if prev and prev.get('name') == rcl.name and not prev.get('changed'):
+                    logger.warning('Area [%s] card click had no response, skipping area' % str(index + 1))
+                    return False
+                if self.click(rcl, interval=5):
+                    # https://github.com/runhey/OnmyojiAutoScript/issues/1748
+                    time.sleep(random.uniform(0, 0.3))
+                    click_failure_count += 1
+                    continue
 
     @battle_wait_strategy()
     def battle_wait(self, *args, **kwargs):

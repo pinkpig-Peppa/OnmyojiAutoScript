@@ -50,6 +50,9 @@ def click_confirm_once(task, match, controls, *, dismiss_anywhere=False):
     if getattr(device, '_escape_generation', 0) != generation:
         raise TaskRecoveryFailed('Confirmation interrupted while waiting')
     receipt = getattr(device, '_verified_click', None)
+    if receipt and receipt['name'] == name and receipt['changed']:
+        if task._ui_verify(lambda: match() is None, controls, timeout=4, fail=False):
+            return True
     if (not receipt or receipt['name'] != name or receipt['changed']
             or receipt.get('confirm_retry_used')):
         raise TaskRecoveryFailed(f'Confirmation still present; retry not eligible: {name}')

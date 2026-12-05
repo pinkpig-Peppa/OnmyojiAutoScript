@@ -138,9 +138,11 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
         raise TaskRecoveryFailed('Soul preset target was not confirmed in two fresh frames')
 
     def _soul_row(self, rule, name):
-        rows = []
-        for result in rule.detect_and_ocr(self.device.image):
-            if result.score < .8 or result.ocr_text.strip() != name:
+        exact_rows = []
+        fuzzy_candidates = []
+        detected = rule.detect_and_ocr(self.device.image)
+        for result in detected:
+            if result.score < .75:
                 continue
             box = result.box
             if len(box) != 4:
@@ -150,11 +152,28 @@ class SwitchSoul(BaseTask, SwitchSoulAssets):
             if not (0 <= min(xs) < max(xs) <= rule.roi[2]
                     and 0 <= min(ys) < max(ys) <= rule.roi[3]):
                 continue
-            rows.append((
+            center = (
                 int(rule.roi[0] + (min(xs) + max(xs)) / 2),
                 int(rule.roi[1] + (min(ys) + max(ys)) / 2),
-            ))
-        return rows[0] if len(rows) == 1 else None
+            )
+            text = result.ocr_text.strip()
+            if result.score >= .8 and text == name:
+                exact_rows.append(center)
+            elif len(name) >= 2:
+                fuzzy_candidates.append((text, center))
+        if len(exact_rows) == 1:
+            return exact_rows[0]
+        if exact_rows or not fuzzy_candidates:
+            return None
+        from module.ocr.hanzi_similarity import is_cjk, text_similarity
+        if not is_cjk(name):
+            return None
+        scored = [
+            (text_similarity(text, name), center)
+            for text, center in fuzzy_candidates
+        ]
+        matched = [item for item in scored if item[0] >= 0.86]
+        return matched[0][1] if len(matched) == 1 else None
 
     def _soul_group_highlight(self, group):
         image = self.device.image

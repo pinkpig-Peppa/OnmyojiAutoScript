@@ -5,6 +5,7 @@
 import inspect
 import inflection
 import random
+from contextlib import contextmanager
 from typing import Union
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -97,6 +98,20 @@ class BaseTask(GlobalGameAssets, CostumeBase):
     def _ui_transition_timeout(self, seconds: float) -> float:
         """UI 跳转类等待：保留任务声明的预算，但不低于稳定下限，并按设备性能缩放。"""
         return self._perf_timeout(max(self.UI_TRANSITION_TIMEOUT, float(seconds)))
+
+    @contextmanager
+    def _time_critical(self):
+        """Suppress session-level human-click burst sleeps inside bounded UI/timer loops."""
+        device = getattr(self, 'device', None)
+        if device is None:
+            yield
+            return
+        previous = getattr(device, '_time_critical_clicks', False)
+        device._time_critical_clicks = True
+        try:
+            yield
+        finally:
+            device._time_critical_clicks = previous
 
     def _default_wait_timeout(self) -> float:
         """Bound implicit waits without shortening a configured long battle or gathering."""
@@ -843,33 +858,48 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param click_image:
         :return:
         """
-        _timer = Timer(self._perf_timeout(10)).start()
-        source_clicked = False
-        generation = getattr(self.device, '_escape_generation', 0)
-        while 1:
-            self.screenshot()
-            if getattr(self.device, '_escape_generation', 0) != generation:
-                raise TaskRecoveryFailed('Reward claim interrupted by recovery')
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            _timer = Timer(self._perf_timeout(10)).start()
+            source_clicked = False
+            generation = getattr(self.device, '_escape_generation', 0)
+            while 1:
+                self.screenshot()
+                if getattr(self.device, '_escape_generation', 0) != generation:
+                    raise TaskRecoveryFailed('Reward claim interrupted by recovery')
 
-            if self.appear(self.I_UI_REWARD, threshold=0.6):
-                if not self._dismiss_reward_once():
-                    raise TaskRecoveryFailed('Reward dismiss input was blocked')
-                self._ui_verify(lambda: not self.appear(self.I_UI_REWARD, threshold=0.6), [self.I_UI_REWARD])
-                logger.info('Get reward success')
-                return True
-            if _timer.reached():
-                logger.warning('Get reward timeout')
-                if source_clicked:
-                    raise TaskRecoveryFailed('Reward was not observed after one claim input')
-                return False
+                if self.appear(self.I_UI_REWARD, threshold=0.6):
+                    if not self._dismiss_reward_once():
+                        if not self.appear(self.I_UI_REWARD, threshold=0.6):
+                            self._ui_verify(
+                                lambda: not self.appear(self.I_UI_REWARD, threshold=0.6),
+                                [self.I_UI_REWARD],
+                            )
+                            logger.info('Get reward success')
+                            return True
+                        raise TaskRecoveryFailed('Reward dismiss input was blocked')
+                    self._ui_verify(lambda: not self.appear(self.I_UI_REWARD, threshold=0.6), [self.I_UI_REWARD])
+                    logger.info('Get reward success')
+                    return True
+                if _timer.reached():
+                    logger.warning('Get reward timeout')
+                    if source_clicked:
+                        raise TaskRecoveryFailed('Reward was not observed after one claim input')
+                    return False
 
-            # A delayed reward is observed after one source input, never by re-clicking it.
-            if not source_clicked:
-                if isinstance(click_image, (RuleImage, RuleGif, RuleOcr)) and not self.appear(click_image):
-                    continue
-                if not self._ui_action_once(click_image, interval=None):
-                    raise TaskRecoveryFailed('Reward claim input was blocked')
-                source_clicked = True
+                # A delayed reward is observed after one source input, never by re-clicking it.
+                if not source_clicked:
+                    if isinstance(click_image, (RuleImage, RuleGif, RuleOcr)) and not self.appear(click_image):
+                        continue
+                    if not self._ui_action_once(click_image, interval=None):
+                        raise TaskRecoveryFailed('Reward claim input was blocked')
+                    source_clicked = True
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def _ui_action_once(self, control, interval=1) -> bool:
         if isinstance(control, (RuleImage, RuleGif)):
@@ -885,38 +915,54 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         """
         触发源控件并验证目标状态出现；未传 timeout 时有界失败抛 TaskRecoveryFailed，显式 timeout 返回 bool。
         """
-        implicit = timeout is None
-        action_budget = 12 if implicit else timeout
-        verify_budget = 12 if implicit else timeout
-        self.screenshot()
-        if self.appear(stop):
-            return self._ui_verify(lambda: self.appear(stop), [], timeout=verify_budget, fail=implicit)
-        deadline = monotonic() + self._perf_timeout(action_budget)
-        while monotonic() < deadline:
-            if self._ui_action_once(click, interval):
-                remaining = verify_budget if implicit else max(0.1, deadline - monotonic())
-                return self._ui_verify(lambda: self.appear(stop), [click], timeout=remaining, fail=implicit)
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            implicit = timeout is None
+            action_budget = 12 if implicit else timeout
+            verify_budget = 12 if implicit else timeout
             self.screenshot()
             if self.appear(stop):
-                remaining = verify_budget if implicit else max(0.1, deadline - monotonic())
-                return self._ui_verify(lambda: self.appear(stop), [], timeout=remaining, fail=implicit)
-        if implicit:
-            raise TaskRecoveryFailed('UI source control was not actionable')
-        logger.warning(f'ui_click timeout after {timeout}s')
-        return False
+                return self._ui_verify(lambda: self.appear(stop), [], timeout=verify_budget, fail=implicit)
+            deadline = monotonic() + self._perf_timeout(action_budget)
+            while monotonic() < deadline:
+                if self._ui_action_once(click, interval):
+                    remaining = verify_budget if implicit else max(0.1, deadline - monotonic())
+                    return self._ui_verify(lambda: self.appear(stop), [click], timeout=remaining, fail=implicit)
+                self.screenshot()
+                if self.appear(stop):
+                    remaining = verify_budget if implicit else max(0.1, deadline - monotonic())
+                    return self._ui_verify(lambda: self.appear(stop), [], timeout=remaining, fail=implicit)
+            if implicit:
+                raise TaskRecoveryFailed('UI source control was not actionable')
+            logger.warning(f'ui_click timeout after {timeout}s')
+            return False
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def ui_clicks(self, clicks: list[RuleImage | RuleOcr | RuleClick], stop: RuleImage, interval=1):
-        sent = set()
-        deadline = monotonic() + self._perf_timeout(20)
-        while monotonic() < deadline:
-            self.screenshot()
-            if self.appear(stop):
-                return self._ui_verify(lambda: self.appear(stop), clicks)
-            for index, click in enumerate(clicks):
-                if index not in sent and self._ui_action_once(click, interval):
-                    sent.add(index)
-                    break
-        raise TaskRecoveryFailed('UI sequence did not reach its destination')
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            sent = set()
+            deadline = monotonic() + self._perf_timeout(20)
+            while monotonic() < deadline:
+                self.screenshot()
+                if self.appear(stop):
+                    return self._ui_verify(lambda: self.appear(stop), clicks)
+                for index, click in enumerate(clicks):
+                    if index not in sent and self._ui_action_once(click, interval):
+                        sent.add(index)
+                        break
+            raise TaskRecoveryFailed('UI sequence did not reach its destination')
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def _ui_verify(self, predicate, controls, timeout=12, fail=True):
         effective_timeout = self._perf_timeout(timeout)
@@ -945,76 +991,108 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :param click:
         :return:
         """
-        if click is self.I_UI_BACK_RED or click is getattr(self, 'I_SOU_SWITCH_SURE', None):
-            return click_confirm_once(self, lambda: click if self.appear(click) else None, [click])
-        self.screenshot()
-        if not self.appear(click):
-            return False
-        deadline = monotonic() + self._perf_timeout(12)
-        while monotonic() < deadline:
-            if self.appear_then_click(click, interval=interval):
-                self._ui_verify(lambda: not self.appear(click), [click])
-                return True
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            if click is self.I_UI_BACK_RED or click is getattr(self, 'I_SOU_SWITCH_SURE', None):
+                return click_confirm_once(self, lambda: click if self.appear(click) else None, [click])
             self.screenshot()
             if not self.appear(click):
                 return False
-        raise TaskRecoveryFailed('UI dismiss control was not actionable')
+            deadline = monotonic() + self._perf_timeout(12)
+            while monotonic() < deadline:
+                if self.appear_then_click(click, interval=interval):
+                    self._ui_verify(lambda: not self.appear(click), [click])
+                    return True
+                self.screenshot()
+                if not self.appear(click):
+                    return False
+            raise TaskRecoveryFailed('UI dismiss control was not actionable')
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def ui_click_until_appear_or_timeout(self, click, stop=None, interval: float = 1, timeout: float = 10) -> bool:
-        deadline = monotonic() + self._perf_timeout(timeout)
-        while monotonic() < deadline:
-            self.screenshot()
-            if stop is not None and self.appear(stop):
-                return self._ui_verify(lambda: self.appear(stop), [], timeout=timeout, fail=False)
-            if self._ui_action_once(click, interval):
-                remaining = max(0.1, deadline - monotonic())
-                return self._ui_verify(lambda: stop is not None and self.appear(stop),
-                                       [click], timeout=remaining, fail=False)
-        return False
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            deadline = monotonic() + self._perf_timeout(timeout)
+            while monotonic() < deadline:
+                self.screenshot()
+                if stop is not None and self.appear(stop):
+                    return self._ui_verify(lambda: self.appear(stop), [], timeout=timeout, fail=False)
+                if self._ui_action_once(click, interval):
+                    remaining = max(0.1, deadline - monotonic())
+                    return self._ui_verify(lambda: stop is not None and self.appear(stop),
+                                           [click], timeout=remaining, fail=False)
+            return False
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def ui_click_until_smt_disappear(self, click, stop, interval: float = 1):
         """
         点击一个按钮/区域/文字直到 stop 消失（有界单次触发 + 双新鲜帧确认）
         """
-        self.screenshot()
-        if not self.appear(stop):
-            return
-        deadline = monotonic() + self._perf_timeout(12)
-        while monotonic() < deadline:
-            if self._ui_action_once(click, interval):
-                return self._ui_verify(lambda: not self.appear(stop), [click])
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
             self.screenshot()
             if not self.appear(stop):
                 return
-        raise TaskRecoveryFailed('UI close control was not actionable')
+            deadline = monotonic() + self._perf_timeout(12)
+            while monotonic() < deadline:
+                if self._ui_action_once(click, interval):
+                    return self._ui_verify(lambda: not self.appear(stop), [click])
+                self.screenshot()
+                if not self.appear(stop):
+                    return
+            raise TaskRecoveryFailed('UI close control was not actionable')
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def ui_click_multi_scale(self, click, stop, interval=1, scale_range=None, timeout=None):
         """
         触发操作直到出现 stop（支持多尺度图片识别，默认具备有界预算）
         """
-        implicit = timeout is None
-        budget = 12 if implicit else timeout
-        self.screenshot()
-        if self.appear(stop):
-            return self._ui_verify(lambda: self.appear(stop), [], timeout=budget, fail=implicit)
-        deadline = monotonic() + self._perf_timeout(budget)
-        while monotonic() < deadline:
-            acted = False
-            if isinstance(click, RuleImage):
-                acted = bool(self.appear_then_click_multi_scale(click, scale_range=scale_range, interval=interval))
-            elif isinstance(click, (RuleClick, RuleOcr)):
-                acted = bool(self._ui_action_once(click, interval=interval))
-            if acted:
-                remaining = 12 if implicit else max(0.1, deadline - monotonic())
-                return self._ui_verify(lambda: self.appear(stop), [click], timeout=remaining, fail=implicit)
+        _dev = getattr(self, 'device', None)
+        _prev_tc = getattr(_dev, '_time_critical_clicks', False)
+        if _dev is not None:
+            _dev._time_critical_clicks = True
+        try:
+            implicit = timeout is None
+            budget = 12 if implicit else timeout
             self.screenshot()
             if self.appear(stop):
-                remaining = 12 if implicit else max(0.1, deadline - monotonic())
-                return self._ui_verify(lambda: self.appear(stop), [], timeout=remaining, fail=implicit)
-        if implicit:
-            raise TaskRecoveryFailed('Multi-scale UI source control was not actionable')
-        logger.warning(f'ui_click_multi_scale timeout after {timeout}s')
-        return False
+                return self._ui_verify(lambda: self.appear(stop), [], timeout=budget, fail=implicit)
+            deadline = monotonic() + self._perf_timeout(budget)
+            while monotonic() < deadline:
+                acted = False
+                if isinstance(click, RuleImage):
+                    acted = bool(self.appear_then_click_multi_scale(click, scale_range=scale_range, interval=interval))
+                elif isinstance(click, (RuleClick, RuleOcr)):
+                    acted = bool(self._ui_action_once(click, interval=interval))
+                if acted:
+                    remaining = 12 if implicit else max(0.1, deadline - monotonic())
+                    return self._ui_verify(lambda: self.appear(stop), [click], timeout=remaining, fail=implicit)
+                self.screenshot()
+                if self.appear(stop):
+                    remaining = 12 if implicit else max(0.1, deadline - monotonic())
+                    return self._ui_verify(lambda: self.appear(stop), [], timeout=remaining, fail=implicit)
+            if implicit:
+                raise TaskRecoveryFailed('Multi-scale UI source control was not actionable')
+            logger.warning(f'ui_click_multi_scale timeout after {timeout}s')
+            return False
+        finally:
+            if _dev is not None:
+                _dev._time_critical_clicks = _prev_tc
 
     def push_notify(self, content='', title=None, level=3):
         logger.info(f'Push notify: {content}')

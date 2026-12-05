@@ -395,9 +395,8 @@ class Window(Handle):
         """
         if getattr(self, 'is_desktop_window', False):
             return self.swipe_desktop_window_message(startPos, endPos)
-        # 生成的坐标点列表
-        interval: int = 10  # 每次移动的间隔时间
-        trace: list = human_track(startPos, endPos, interval=interval)
+        device_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'device', None)
+        human_enabled = True if device_cfg is None else bool(getattr(device_cfg, 'human_click_enabled', True))
 
         # 使用生成的点列表进行拖拽
         handleNum = None
@@ -408,58 +407,83 @@ class Window(Handle):
         elif self.emulator_family == EmulatorFamily.FAMILY_LD:  # 雷电模拟器
             handleNum = self.control_handle_list[0]
 
-        # 激活窗口
-        # SendMessage(self.control_handle_list[0], WM_PARENTNOTIFY, WM_LBUTTONDOWN, tmpPos)
-        # SendMessage(self.control_handle_list[0], WM_MOUSEACTIVATE, WM_LBUTTONDOWN, tmpPos)
-        # PostMessage(handleNum, WM_ACTIVATE, WA_ACTIVE, 0)
+        if human_enabled:
+            from module.device.human_click import plan_bezier_swipe
+            planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
+            first_pt = planned[0][0]
+            end_pt = planned[-1][0]
+            tmpPos = MAKELONG(first_pt[0], first_pt[1])
+            SendMessage(handleNum, WM_NCHITTEST, 0, tmpPos)
+            SendMessage(handleNum, WM_SETCURSOR, handleNum, MAKELONG(HTCLIENT, WM_LBUTTONDOWN))
+            PostMessage(handleNum, WM_LBUTTONDOWN, 0, tmpPos)
+            try:
+                total_len = len(planned)
+                for index, (pos, dt) in enumerate(planned):
+                    lparam = MAKELONG(pos[0], pos[1])
+                    PostMessage(handleNum, WM_MOUSEMOVE, MK_LBUTTON, lparam)
+                    time.sleep(max(0.05, dt) if total_len - index <= 2 else dt)
+                time.sleep(0.05)
+            finally:
+                PostMessage(handleNum, WM_LBUTTONUP, 0, MAKELONG(end_pt[0], end_pt[1]))
+            return
 
-        # 先移动到第一个点
+        interval: int = 10  # 每次移动的间隔时间
+        trace: list = human_track(startPos, endPos, interval=interval)
         tmpPos = MAKELONG(trace[0][0], trace[0][1])
         SendMessage(handleNum, WM_NCHITTEST, 0, tmpPos)
         SendMessage(handleNum, WM_SETCURSOR, handleNum, MAKELONG(HTCLIENT, WM_LBUTTONDOWN))
         PostMessage(handleNum, WM_LBUTTONDOWN, 0, tmpPos)
-
-        # 一点一点移动鼠标
-        manual_control: int = 3  # 手动控制最后几个点的数量
-        total_len: int = len(trace)
-        for index, pos in enumerate(trace):
-            lparam = MAKELONG(pos[0], pos[1])
-            PostMessage(handleNum, WM_MOUSEMOVE, MK_LBUTTON, lparam)
-            if manual_control >= total_len - index:
-                time.sleep(0.08)
-            else:
-                time.sleep((interval + random.randint(-2, 2)) / 1000.0)
-
-        # 最后释放鼠标
-        time.sleep(0.05)
-        end_lparam = MAKELONG(trace[-1][0], trace[-1][1])
-        PostMessage(handleNum, WM_LBUTTONUP, 0, end_lparam)
+        try:
+            manual_control: int = 3
+            total_len: int = len(trace)
+            for index, pos in enumerate(trace):
+                lparam = MAKELONG(pos[0], pos[1])
+                PostMessage(handleNum, WM_MOUSEMOVE, MK_LBUTTON, lparam)
+                if manual_control >= total_len - index:
+                    time.sleep(0.08)
+                else:
+                    time.sleep((interval + random.randint(-2, 2)) / 1000.0)
+            time.sleep(0.05)
+        finally:
+            end_lparam = MAKELONG(trace[-1][0], trace[-1][1])
+            PostMessage(handleNum, WM_LBUTTONUP, 0, end_lparam)
 
     def swipe_desktop_window_message(self, startPos: list, endPos: list) -> None:
         """桌面客户端后台滑动：与模拟器同一套拟人轨迹，坐标换算到消息空间后逐点投递。"""
         self.desktop_window_restore_if_minimized()
         hwnd = self.root_handle_num
-        interval: int = 10
-        trace = human_track(startPos, endPos, interval=interval)
-        # 先移到起点再按下：客户端靠 hover 状态识别拖拽
+        device_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'device', None)
+        human_enabled = True if device_cfg is None else bool(getattr(device_cfg, 'human_click_enabled', True))
         self.move_desktop_window_message(startPos[0], startPos[1])
         start_lparam = MAKELONG(*self.desktop_message_coord(startPos[0], startPos[1]))
         PostMessage(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, start_lparam)
-        # 最后几个点放慢，避免被判定为瞬移
-        manual_control: int = 3
-        total_len: int = len(trace)
-        for index, pos in enumerate(trace):
-            lparam = MAKELONG(*self.desktop_message_coord(pos[0], pos[1]))
-            PostMessage(hwnd, WM_MOUSEMOVE, MK_LBUTTON, lparam)
-            if manual_control >= total_len - index:
-                time.sleep(0.08)
+        try:
+            if human_enabled:
+                from module.device.human_click import plan_bezier_swipe
+                planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
+                total_len = len(planned)
+                for index, (pos, dt) in enumerate(planned):
+                    lparam = MAKELONG(*self.desktop_message_coord(pos[0], pos[1]))
+                    PostMessage(hwnd, WM_MOUSEMOVE, MK_LBUTTON, lparam)
+                    time.sleep(max(0.05, dt) if total_len - index <= 2 else dt)
             else:
-                time.sleep((interval + random.randint(-2, 2)) / 1000.0)
-        time.sleep(0.05)
-        end_lparam = MAKELONG(*self.desktop_message_coord(endPos[0], endPos[1]))
-        PostMessage(hwnd, WM_LBUTTONUP, 0, end_lparam)
-        SendMessage(hwnd, WM_CAPTURECHANGED, 0, 0)
-        self._desktop_cursor = (int(endPos[0]), int(endPos[1]))
+                interval: int = 10
+                trace = human_track(startPos, endPos, interval=interval)
+                manual_control: int = 3
+                total_len = len(trace)
+                for index, pos in enumerate(trace):
+                    lparam = MAKELONG(*self.desktop_message_coord(pos[0], pos[1]))
+                    PostMessage(hwnd, WM_MOUSEMOVE, MK_LBUTTON, lparam)
+                    if manual_control >= total_len - index:
+                        time.sleep(0.08)
+                    else:
+                        time.sleep((interval + random.randint(-2, 2)) / 1000.0)
+            time.sleep(0.05)
+        finally:
+            end_lparam = MAKELONG(*self.desktop_message_coord(endPos[0], endPos[1]))
+            PostMessage(hwnd, WM_LBUTTONUP, 0, end_lparam)
+            SendMessage(hwnd, WM_CAPTURECHANGED, 0, 0)
+            self._desktop_cursor = (int(endPos[0]), int(endPos[1]))
 
     def swipe_vector_window_message2(self, startPos: list, endPos: list) -> None:
         """

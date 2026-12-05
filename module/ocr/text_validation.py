@@ -96,4 +96,12 @@ def keyword_indices(items, keyword):
                 if index not in successors or len(joined) == old_length:
                     break
                 index = successors[index]
+
+    # Conservative visual-confusable fallback for >=2-char CJK keywords in brush fonts
+    if len(keyword) >= 2:
+        from module.ocr.hanzi_similarity import best_fuzzy_match, is_cjk
+        if is_cjk(keyword):
+            fuzzy_idx, _ = best_fuzzy_match(keyword, texts, threshold=0.86)
+            if fuzzy_idx is not None:
+                return [fuzzy_idx]
     return []

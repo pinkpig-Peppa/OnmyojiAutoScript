@@ -16,3 +16,13 @@ class AntiBan(BaseModel):
                                           description='daily_active_limit_help')
     long_rest_duration: TimeDelta = Field(default=timedelta(hours=2),
                                           description='long_rest_duration_help')
+    burst_rest_enable: bool = Field(default=True,
+                                    description='连续活跃一定时长后在回合/任务安全边界自动微休')
+    burst_run_minutes: str = Field(default='15,30',
+                                   description='触发安全微休前的连续活跃时长区间(分钟), 格式 min,max')
+    burst_rest_minutes: str = Field(default='2,5',
+                                    description='安全微休时长区间(分钟), 格式 min,max')
+    schedule_jitter_enable: bool = Field(default=True,
+                                         description='任务调度 next_run 正向随机偏移抖动')
+    schedule_jitter_minutes: str = Field(default='1,8',
+                                          description='正向随机偏移区间(分钟), 格式 min,max')

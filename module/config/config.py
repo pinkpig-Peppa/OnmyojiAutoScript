@@ -367,6 +367,14 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
             else:
                 next_run = parse_tomorrow_server(scheduler.server_update, scheduler.delay_date, random_float)
 
+        anti_ban_cfg = getattr(getattr(self.model, 'script', None), 'anti_ban', None)
+        if success is True and anti_ban_cfg is not None and task not in ('restart', 'goto_main'):
+            from module.config.anti_ban import compute_schedule_jitter_seconds
+            span_sec = (next_run - datetime.now().replace(microsecond=0)).total_seconds()
+            jitter_sec = compute_schedule_jitter_seconds(anti_ban_cfg, span_sec)
+            if jitter_sec > 0:
+                next_run += timedelta(seconds=jitter_sec)
+
         # 将这些连接起来，方便日志输出
         kv = dict_to_kv(
             {

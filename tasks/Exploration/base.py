@@ -158,10 +158,13 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
             text1 = [result.ocr_text for result in results]
             # https://github.com/runhey/OnmyojiAutoScript/issues/1540
             text1 = [text.replace("名", "第").replace("书", "第") for text in text1]
-            # 判断当前章节有无目标章节
-            result = set(text1).intersection({explorationConfig.exploration_config.exploration_level})
+            expect_level = explorationConfig.exploration_config.exploration_level
+            # 判断当前章节有无目标章节（支持毛笔字体形近字容错且严格保护章节数字）
+            result = set(text1).intersection({expect_level})
+            from module.ocr.hanzi_similarity import best_fuzzy_match
+            fuzzy_idx, _ = best_fuzzy_match(expect_level, text1, threshold=0.86)
             # 有则跳出检测
-            if self.appear(self.I_E_EXPLORATION_CLICK) or result and len(result) > 0:
+            if self.appear(self.I_E_EXPLORATION_CLICK) or (result and len(result) > 0) or fuzzy_idx is not None:
                 break
             if self.appear_then_click(self.I_UI_CONFIRM, interval=1):
                 continue
@@ -403,52 +406,49 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
         boss_timer.start()
         boss_timeout_count = 0
         # click_yellow_button = 0 #用于保证只点一次左上返回按钮，不要直接触发连点回到主界面
-        
-        while 1:
-            self.screenshot()
-            
-            # 探索章节标题界面
-            if self.appear(self.I_UI_BACK_YELLOW) and self.appear(self.I_E_EXPLORATION_CLICK):
-                break
-            # 探索大世界界面
-            if self.appear(self.I_CHECK_EXPLORATION) and not self.appear(self.I_E_SETTINGS_BUTTON):
-                break
-  
-            # 防止BOSS打完箱子刚落地，脚本就手快点退出了
-            if self.appear_then_click(self.I_BATTLE_REWARD, interval=1.5):
-                logger.info("Found battle reward during exit, picking it up.")
-                boss_timer.reset()
-                continue
 
-            if boss_timer.reached():
-                boss_timeout_count += 1
-                if boss_timeout_count > 3:
-                    logger.error('Cannot quit exploration after 4 force attempts, give up')
-                    return False
-                logger.warning('Exit timeout, force clicking back button')
-                boss_timer.reset()
-                self.click(self.I_UI_BACK_BLUE)
-                continue
-
-            if self.appear_then_click(self.I_E_EXIT_CONFIRM, interval=0.8):
-                continue
-            if self.appear(self.I_BACK_YOLLOW):
+        with self._time_critical():
+            while 1:
                 self.screenshot()
-                # https://github.com/runhey/OnmyojiAutoScript/issues/1935
-                if not self.appear(self.I_BACK_YOLLOW) or self.appear(self.I_E_EXPLORATION_CLICK):
+
+                # 探索章节标题界面
+                if self.appear(self.I_UI_BACK_YELLOW) and self.appear(self.I_E_EXPLORATION_CLICK):
+                    break
+                # 探索大世界界面
+                if self.appear(self.I_CHECK_EXPLORATION) and not self.appear(self.I_E_SETTINGS_BUTTON):
+                    break
+
+                # 防止BOSS打完箱子刚落地，脚本就手快点退出了
+                if self.appear_then_click(self.I_BATTLE_REWARD, interval=1.5):
+                    logger.info("Found battle reward during exit, picking it up.")
+                    boss_timer.reset()
                     continue
-                is_main = (
-                        self.appear(self.I_E_SETTINGS_BUTTON)
-                        or self.appear(self.I_E_AUTO_ROTATE_ON)
-                        or self.appear(self.I_E_AUTO_ROTATE_OFF)
-                )
-                if is_main and self.click(self.I_BACK_YOLLOW, interval=3.5):
+
+                if boss_timer.reached():
+                    boss_timeout_count += 1
+                    if boss_timeout_count > 3:
+                        logger.error('Cannot quit exploration after 4 force attempts, give up')
+                        return False
+                    logger.warning('Exit timeout, force clicking back button')
+                    boss_timer.reset()
+                    self.click(self.I_UI_BACK_BLUE)
                     continue
-            
-            if self.appear(self.I_EXPLORATION_TITLE) or self.appear(self.I_CHECK_EXPLORATION):
-                # 此状态没有对应动作，限速避免全速空转
-                time.sleep(1)
-                continue
+
+                if self.appear_then_click(self.I_E_EXIT_CONFIRM, interval=0.8):
+                    continue
+                if self.appear(self.I_BACK_YOLLOW):
+                    self.screenshot()
+                    # https://github.com/runhey/OnmyojiAutoScript/issues/1935
+                    if not self.appear(self.I_BACK_YOLLOW) or self.appear(self.I_E_EXPLORATION_CLICK):
+                        continue
+                    is_main = self._is_in_exploration_main()
+                    if is_main and self.click(self.I_BACK_YOLLOW, interval=3.5):
+                        continue
+
+                if self.appear(self.I_EXPLORATION_TITLE) or self.appear(self.I_CHECK_EXPLORATION):
+                    # 此状态没有对应动作，限速避免全速空转
+                    time.sleep(1)
+                    continue
 
     def _hook_special_reward(self) -> bool:
         if self.appear(self.I_STATISTICS) and not self.appear(self.I_REWARD) and not self.appear(self.I_WIN):
@@ -457,15 +457,28 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
             self.click(self.C_RANDOM_CLICK, interval=1.5)
         return False
 
+    def _is_in_exploration_main(self) -> bool:
+        return (
+            self.appear(self.I_E_SETTINGS_BUTTON)
+            or self.appear(self.I_E_AUTO_ROTATE_ON)
+            or self.appear(self.I_E_AUTO_ROTATE_OFF)
+        )
+
     def fire(self, button) -> bool:
-        self.ui_click_until_disappear(button, interval=3)
-        self.screenshot()
-        if (self.appear(self.I_E_SETTINGS_BUTTON) or
-                self.appear(self.I_E_AUTO_ROTATE_ON) or
-                self.appear(self.I_E_AUTO_ROTATE_OFF)):
-            # 如果还在探索说明，这个是显示滑动导致挑战按钮不在范围内
-            logger.warning('Fire button disappear, but still in exploration')
-            return False
+        with self._time_critical():
+            # 直接点击外层刚锁定的坐标，不重跑全屏匹配以免覆盖特定 UP 怪坐标；
+            # 小怪在探索地图内持续走动，若单次点击落空未离开探索场景，返回 False 交回主循环重新找怪，不抛硬异常。
+            prev = getattr(self.device, '_verified_click', None)
+            if prev and prev.get('name') == button.name and not prev.get('changed'):
+                x, y = button.coord()
+                if abs(prev.get('x', 0) - x) < 95 and abs(prev.get('y', 0) - y) < 65:
+                    logger.warning('Fire target unchanged in same region; return to main loop to re-locate')
+                    return False
+            if not self.click(button, interval=1.5):
+                return False
+            if not self._ui_verify(lambda: not self._is_in_exploration_main(), [button], timeout=4, fail=False):
+                logger.warning('Fire click did not enter battle (monster moved or out of range)')
+                return False
         self.run_general_battle(self._general_battle_config)
         self.minions_cnt += 1
         return True

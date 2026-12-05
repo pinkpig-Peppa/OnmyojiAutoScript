@@ -946,6 +946,8 @@ class GameUi(BaseTask, GameUiAssets):
         self._navigation_budgets = (*previous, budget)
         previous_recovery = getattr(self, "_isolated_recovery_navigation", False)
         self._isolated_recovery_navigation = previous_recovery or recovery_navigation
+        previous_time_critical = getattr(self.device, "_time_critical_clicks", False)
+        self.device._time_critical_clicks = True
         try:
             self._check_navigation_budget()
             while True:
@@ -970,6 +972,7 @@ class GameUi(BaseTask, GameUiAssets):
                     self.navigator.current_page = None
                     skip_first_screenshot = False
         finally:
+            self.device._time_critical_clicks = previous_time_critical
             self._isolated_recovery_navigation = previous_recovery
             if previous:
                 self._navigation_budgets = previous

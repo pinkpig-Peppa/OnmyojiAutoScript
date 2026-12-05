@@ -17,7 +17,7 @@
 | EternitySea | 11 | 6 | `run_leader:68`, `run_member:211`, `_enter_eternity_sea:283`, `run_alone:249`, `check_lock:315`, `check_lock:322` |
 | EvoZone | 10 | 6 | `evozone_enter:87`, `run_leader:139`, `run_alone:319`, `check_lock:112`, `check_lock:119`, `run_alone:309` |
 | ExperienceYoukai | 3 | 2 | `run:46`, `battle_wait:88` |
-| Exploration | 21 | 17 | `:506`, `open_expect_level:150`, `enter_settings_and_do_operations:204`, `add_shiki:247`, `add_shiki:258`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
+| Exploration | 21 | 17 | `:519`, `open_expect_level:150`, `enter_settings_and_do_operations:207`, `add_shiki:250`, `add_shiki:261`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
 | FallenSun | 10 | 7 | `fallen_sun_enter:66`, `run_leader:114`, `run_member:231`, `run_alone:286`, `check_lock:91`, `check_lock:98`, `run_alone:276` |
 | FindJade | 0 | 0 | — |
 | FloatParade | 2 | 0 | — |
@@ -41,7 +41,7 @@
 | OtherWorldTwilight | 4 | 1 | `run_member:140` |
 | Pets | 2 | 0 | — |
 | Quiz | 4 | 4 | `run:58`, `enter:72`, `once:88`, `once:102` |
-| RealmRaid | 12 | 0 | — |
+| RealmRaid | 13 | 0 | — |
 | Restart | 7 | 0 | — |
 | RichMan | 28 | 22 | `execute_guild:29`, `execute_guild:70`, `execute_guild:107`, `_scales_buy_confirm:35`, `_scales_buy_more:70`, `_scales_buy_sea_more:90`, `_scales_buy_sea_more:98`, `_scales_orochi_new:131`, `_scales_demon:263`, `_scales_demon:287`, `_scales_buy_confirm:51`, `_scales_buy_more:75`, `_scales_buy_sea_more:103`, `execute_special:29`, `execute_shrine:24`, `execute_tt:31`, `execute_tt:47`, `tt_buy_mystery_amulet:67`, `tt_buy_black_daruma_scrap:86`, `tt_earn_money:180`, `tt_get_reward:146`, `tt_get_reward:156` |
 | RyouToppa | 6 | 0 | — |
