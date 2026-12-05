@@ -599,13 +599,14 @@ class Minitouch(Connection):
         self.minitouch_send()
 
     @retry
-    def swipe_minitouch(self, p1, p2):
+    def swipe_minitouch(self, p1, p2, planned=None):
         device_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'device', None)
         human_enabled = True if device_cfg is None else bool(getattr(device_cfg, 'human_click_enabled', True))
         builder = self.minitouch_builder
-        if human_enabled:
-            from module.device.human_click import plan_bezier_swipe
-            planned = plan_bezier_swipe(p1, p2)
+        if planned or human_enabled:
+            if not planned:
+                from module.device.human_click import plan_bezier_swipe
+                planned = plan_bezier_swipe(p1, p2)
             pressure = self._humanized_pressure()
             builder.down(*planned[0][0], pressure=pressure).commit().wait(max(6, int(round(planned[0][1] * 1000))))
             self.minitouch_send()

@@ -17,7 +17,7 @@
 | EternitySea | 11 | 6 | `run_leader:68`, `run_member:211`, `_enter_eternity_sea:283`, `run_alone:249`, `check_lock:315`, `check_lock:322` |
 | EvoZone | 10 | 6 | `evozone_enter:87`, `run_leader:139`, `run_alone:319`, `check_lock:112`, `check_lock:119`, `run_alone:309` |
 | ExperienceYoukai | 3 | 2 | `run:46`, `battle_wait:88` |
-| Exploration | 21 | 17 | `:519`, `open_expect_level:150`, `enter_settings_and_do_operations:207`, `add_shiki:250`, `add_shiki:261`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
+| Exploration | 22 | 17 | `:891`, `open_expect_level:164`, `enter_settings_and_do_operations:221`, `add_shiki:264`, `add_shiki:275`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
 | FallenSun | 10 | 7 | `fallen_sun_enter:66`, `run_leader:114`, `run_member:231`, `run_alone:286`, `check_lock:91`, `check_lock:98`, `run_alone:276` |
 | FindJade | 0 | 0 | — |
 | FloatParade | 2 | 0 | — |

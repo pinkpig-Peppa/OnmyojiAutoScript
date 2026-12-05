@@ -386,15 +386,16 @@ class Window(Handle):
             SendMessage(self.control_handle_list[0], WM_LBUTTONUP, 0, clickPos)  # 模拟鼠标弹起
 
     # @timer
-    def swipe_window_message(self, startPos: list, endPos: list) -> None:
+    def swipe_window_message(self, startPos: list, endPos: list, planned: list | None = None) -> None:
         """
         后台滑动
         :param startPos:
         :param endPos:
+        :param planned: 可选的预规划贝塞尔轨迹 [( (x, y), dt ), ...]
         :return:
         """
         if getattr(self, 'is_desktop_window', False):
-            return self.swipe_desktop_window_message(startPos, endPos)
+            return self.swipe_desktop_window_message(startPos, endPos, planned=planned)
         device_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'device', None)
         human_enabled = True if device_cfg is None else bool(getattr(device_cfg, 'human_click_enabled', True))
 
@@ -407,9 +408,10 @@ class Window(Handle):
         elif self.emulator_family == EmulatorFamily.FAMILY_LD:  # 雷电模拟器
             handleNum = self.control_handle_list[0]
 
-        if human_enabled:
-            from module.device.human_click import plan_bezier_swipe
-            planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
+        if planned or human_enabled:
+            if not planned:
+                from module.device.human_click import plan_bezier_swipe
+                planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
             first_pt = planned[0][0]
             end_pt = planned[-1][0]
             tmpPos = MAKELONG(first_pt[0], first_pt[1])
@@ -448,7 +450,7 @@ class Window(Handle):
             end_lparam = MAKELONG(trace[-1][0], trace[-1][1])
             PostMessage(handleNum, WM_LBUTTONUP, 0, end_lparam)
 
-    def swipe_desktop_window_message(self, startPos: list, endPos: list) -> None:
+    def swipe_desktop_window_message(self, startPos: list, endPos: list, planned: list | None = None) -> None:
         """桌面客户端后台滑动：与模拟器同一套拟人轨迹，坐标换算到消息空间后逐点投递。"""
         self.desktop_window_restore_if_minimized()
         hwnd = self.root_handle_num
@@ -458,9 +460,10 @@ class Window(Handle):
         start_lparam = MAKELONG(*self.desktop_message_coord(startPos[0], startPos[1]))
         PostMessage(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, start_lparam)
         try:
-            if human_enabled:
-                from module.device.human_click import plan_bezier_swipe
-                planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
+            if planned or human_enabled:
+                if not planned:
+                    from module.device.human_click import plan_bezier_swipe
+                    planned = plan_bezier_swipe(tuple(startPos), tuple(endPos))
                 total_len = len(planned)
                 for index, (pos, dt) in enumerate(planned):
                     lparam = MAKELONG(*self.desktop_message_coord(pos[0], pos[1]))
