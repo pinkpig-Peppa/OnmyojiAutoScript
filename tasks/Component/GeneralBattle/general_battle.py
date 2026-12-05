@@ -7,6 +7,7 @@ import difflib
 from time import sleep
 
 import cv2
+from module.atom.click import RuleClick
 from module.base.timer import Timer
 
 from module.base.utils import get_color, color_similar
@@ -394,55 +395,106 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 self.green_mark_name(green_mark_name)
         self.device.screenshot_interval_set('combat')
 
+    def _sample_mark_click_point(self, base_roi: tuple[float, float, float, float], key: str, attempt: int = 0) -> tuple[int, int]:
+        """在式神脚底/躯干安全受击框内按账号习惯采样，并在重试时施加动态微偏。"""
+        from module.device.human_click import TargetBox, sample_point
+        bx, by, bw, bh = (float(v) for v in base_roi)
+        if attempt > 0:
+            shift_x = random.uniform(-6.0, 6.0)
+            shift_y = random.uniform(-5.0, 5.0)
+            bx = max(8.0, min(1272.0 - bw, bx + shift_x))
+            by = max(8.0, min(712.0 - bh, by + shift_y))
+        return sample_point(TargetBox(bx, by, max(8.0, bw), max(8.0, bh)), sigma_frac=0.25, key=key)
+
+    @staticmethod
+    def _name_box_to_shikigami_roi(area_roi: list | tuple, box) -> tuple[float, float, float, float]:
+        """将头顶式神名 OCR 文本框映射为下方式神躯干安全受击区域 (x, y, w, h)。"""
+        xs = [float(pt[0]) for pt in box]
+        ys = [float(pt[1]) for pt in box]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        width = max(30.0, min(92.0, (max_x - min_x) * 0.95))
+        height = 46.0
+        cx = float(area_roi[0]) + (min_x + max_x) / 2.0
+        top = float(area_roi[1]) + max_y + 8.0
+        rx = max(8.0, min(1272.0 - width, cx - width / 2.0))
+        ry = max(8.0, min(712.0 - height, top))
+        return (rx, ry, width, height)
+
+    def _green_marker_visible(self) -> bool:
+        for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM'):
+            marker = getattr(self, attr, None)
+            if marker is not None and self.appear(marker):
+                return True
+        return False
+
+    def _has_green_marker_assets(self) -> bool:
+        return any(
+            getattr(self, attr, None) is not None
+            for attr in ('I_GREEN_MARKER', 'I_GREEN_MARKER_LEFT_TOP', 'I_GREEN_MARKER_BOTTOM')
+        )
+
     def green_mark_choose(self, mark_mode: GreenMarkType = GreenMarkType.GREEN_MAIN):
-        x, y = None, None
-        match mark_mode:
-            case GreenMarkType.GREEN_LEFT1:
-                x, y = self.C_GREEN_LEFT_1.coord()
-                logger.info("Green left 1")
-            case GreenMarkType.GREEN_LEFT2:
-                x, y = self.C_GREEN_LEFT_2.coord()
-                logger.info("Green left 2")
-            case GreenMarkType.GREEN_LEFT3:
-                x, y = self.C_GREEN_LEFT_3.coord()
-                logger.info("Green left 3")
-            case GreenMarkType.GREEN_LEFT4:
-                x, y = self.C_GREEN_LEFT_4.coord()
-                logger.info("Green left 4")
-            case GreenMarkType.GREEN_LEFT5:
-                x, y = self.C_GREEN_LEFT_5.coord()
-                logger.info("Green left 5")
-            case GreenMarkType.GREEN_MAIN:
-                x, y = self.C_GREEN_MAIN.coord()
-                logger.info("Green main")
-        while 1:
+        rule_map = {
+            GreenMarkType.GREEN_LEFT1: (self.C_GREEN_LEFT_1, "Green left 1"),
+            GreenMarkType.GREEN_LEFT2: (self.C_GREEN_LEFT_2, "Green left 2"),
+            GreenMarkType.GREEN_LEFT3: (self.C_GREEN_LEFT_3, "Green left 3"),
+            GreenMarkType.GREEN_LEFT4: (self.C_GREEN_LEFT_4, "Green left 4"),
+            GreenMarkType.GREEN_LEFT5: (self.C_GREEN_LEFT_5, "Green left 5"),
+            GreenMarkType.GREEN_MAIN: (self.C_GREEN_MAIN, "Green main"),
+        }
+        rule_click, label = rule_map.get(mark_mode, (self.C_GREEN_MAIN, "Green main"))
+        logger.info(label)
+        wait_timer = Timer(self._ui_transition_timeout(15)).start()
+        while not wait_timer.reached():
             self.screenshot()
             if not self.appear(self.I_PREPARE_HIGHLIGHT):
                 break
         if self.appear_then_click(self.I_LOCAL):
             time.sleep(0.3)
-        self.device.click(x, y)
+        for attempt in range(2):
+            x, y = self._sample_mark_click_point(rule_click.roi_front, key=f'GREEN:{rule_click.name}', attempt=attempt)
+            self.device.click(x, y, control_name=rule_click.name)
+            if not self._has_green_marker_assets() or attempt == 1:
+                break
+            time.sleep(0.35)
+            self.screenshot()
+            if self._green_marker_visible() or not self.is_in_real_battle(False):
+                break
 
     def green_mark_name(self, name: str = ''):
         if name == '':
             logger.warning("Green mark name is empty")
             return
+        from module.ocr.hanzi_similarity import text_similarity
         timeout_timer = Timer(6).start()
-        best = {'name': '', 'x': -1, 'y': -1, 'similarity': 0.0}
+        best = {'name': '', 'roi': None, 'similarity': 0.0}
         while not timeout_timer.reached():
             self.screenshot()
             results = self.O_GREEN_MARK_AREA.detect_and_ocr(self.device.image)
             for ret in results:
-                similarity = difflib.SequenceMatcher(None, ret.ocr_text, name).ratio()
+                similarity = max(
+                    difflib.SequenceMatcher(None, ret.ocr_text, name).ratio(),
+                    text_similarity(ret.ocr_text, name),
+                )
                 if similarity > best['similarity']:
-                    x = self.O_GREEN_MARK_AREA.roi[0] + ret.box[0, 0] + 5
-                    y = self.O_GREEN_MARK_AREA.roi[1] + ret.box[0, 1] + 30
-                    x = 1280 if x > 1280 else x
-                    y = 720 if y > 720 else y
-                    best = {'name': ret.ocr_text, 'x': x, 'y': y, 'similarity': similarity}
-            if best['similarity'] > 0.5:
+                    hitbox_roi = self._name_box_to_shikigami_roi(self.O_GREEN_MARK_AREA.roi, ret.box)
+                    best = {'name': ret.ocr_text, 'roi': hitbox_roi, 'similarity': similarity}
+            if best['similarity'] > 0.5 and best['roi'] is not None:
                 logger.info(f'Green name success, text: {best["name"]}[{best["similarity"]:.2f}]')
-                self.device.click(best['x'], best['y'], control_name=best['name'])
+                for attempt in range(2):
+                    gx, gy = self._sample_mark_click_point(
+                        best['roi'],
+                        key=f'GREEN_NAME:{name}',
+                        attempt=attempt,
+                    )
+                    self.device.click(gx, gy, control_name=best['name'])
+                    if not self._has_green_marker_assets() or attempt == 1:
+                        return
+                    time.sleep(0.35)
+                    self.screenshot()
+                    if self._green_marker_visible() or not self.is_in_real_battle(False):
+                        return
                 return
         logger.warning(f'Green name failed, best text: {best["name"]}[{best["similarity"]:.2f}]')
 
@@ -716,14 +768,18 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 logger.info('Boss marked')
                 self.device.stuck_record_add('BATTLE_STATUS_S')
                 return True
-        if self.device.click_record.count(str(self.O_BOSS_MARK)) >= 3:
+        attempts = self.device.click_record.count(str(self.O_BOSS_MARK))
+        if attempts >= 3:
             self._boss_mark_flag = True
             logger.info('Boss mark skipped due to maybe no boss')
             self.device.stuck_record_add('BATTLE_STATUS_S')
             return False
-        # OCR 未命中时也点击一次尝试标记；click 的返回值表示 interval 是否到时间，
-        # 不能用来判断点击是否成功，这里统一返回 False。
-        self.click(self.O_BOSS_MARK, interval=1.8)
+        # 在红标/首领受击框内按账号习惯与尝试轮次动态微偏采样，避免固定单点机械连击
+        ox, oy, ow, oh = self.O_BOSS_MARK.roi
+        target_roi = (max(8.0, ox - 8.0), max(8.0, oy + 2.0), ow + 16.0, max(26.0, oh + 12.0))
+        rx, ry = self._sample_mark_click_point(target_roi, key=f'RED:{self.O_BOSS_MARK.name}', attempt=attempts)
+        mark_click = RuleClick((rx, ry, 1, 1), (rx, ry, 1, 1), name=str(self.O_BOSS_MARK))
+        self.click(mark_click, interval=1.8)
         return False
 
     def boss_mark_reset(self):
