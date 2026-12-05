@@ -152,14 +152,61 @@ class BaseTask(GlobalGameAssets, CostumeBase):
     def _burst(self) -> bool:
         """
         游戏界面突发异常检测（有界单次点击与双新鲜帧确认）
-        :return: 没有出现返回False, 其他True
+        支持：
+        - 近期已拒接/忽略协作特征摘要与冷却窗口短路过滤；
+        - 战斗实况阶段非接受类协作弹窗延迟到战斗外处理；
+        - 战斗阶段接受协作后的悬赏调度推迟至战斗外合并落盘。
+        :return: 没有出现或已短路跳过返回False, 其他True
         """
+        from tasks.WantedQuests.invitation_guard import (
+            extract_invitation_signature,
+            flush_deferred_wanted_schedule,
+            get_invitation_guard,
+            is_active_battle_for_invitation,
+            is_in_battle_phase,
+            peek_invitation_guard,
+        )
+
+        now = monotonic()
+        existing_guard = peek_invitation_guard(self.device)
+        if existing_guard is not None and existing_guard.has_pending_work():
+            if not is_in_battle_phase(self):
+                flush_deferred_wanted_schedule(self, now=now)
+
         appear_invitation = self.appear(self.I_G_ACCEPT)
         if not appear_invitation:
+            if existing_guard is not None and existing_guard.has_deferred_dismissal():
+                if not is_active_battle_for_invitation(self):
+                    existing_guard.clear_deferred()
             return False
+
+        invite_type = self.config.global_game.emergency.friend_invitation
+        policy_key = getattr(invite_type, 'value', str(invite_type))
+        guard = existing_guard if existing_guard is not None else get_invitation_guard(self.device)
+        signature = extract_invitation_signature(getattr(self.device, 'image', None))
+
+        dismissed_hit = guard.is_dismissed_in_cooldown(signature, policy_key, now=now)
+        if dismissed_hit is not None:
+            logger.debug(
+                f'Skip dismissed invitation in cooldown: digest={dismissed_hit.signature.digest}, '
+                f'action={dismissed_hit.action}, hits={dismissed_hit.hit_count}'
+            )
+            return False
+
+        in_active_battle = is_active_battle_for_invitation(self)
+        if in_active_battle:
+            deferred_hit = guard.is_deferred_in_battle(signature, policy_key, now=now)
+            if deferred_hit is not None:
+                logger.debug(
+                    f'Keep non-accept invitation deferred during active battle: '
+                    f'action={deferred_hit.action}, skips={deferred_hit.skip_count}'
+                )
+                return False
+        elif guard.has_deferred_dismissal():
+            guard.clear_deferred()
+
         identity = self._invitation_identity()
         logger.info('Invitation appearing')
-        invite_type = self.config.global_game.emergency.friend_invitation
         detect_record = set(getattr(self.device, 'detect_record', ()))
         match invite_type:
             case FriendInvitation.ACCEPT:
@@ -191,10 +238,26 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         if not click_button:
             raise ScriptError(f'Unknown click button type: {invite_type}')
 
+        # 实况战斗中收到非接受类协作弹窗（拒接/忽略），延迟到战斗外处理，避免中途无效点击与校验阻塞
+        if in_active_battle and click_button != self.I_G_ACCEPT:
+            guard.defer_dismissal(
+                signature,
+                policy=policy_key,
+                action=getattr(click_button, 'name', str(click_button)),
+                now=now,
+            )
+            logger.info(
+                f'Deferring invitation dismissal outside active battle: '
+                f'policy={policy_key}, action={getattr(click_button, "name", click_button)}'
+            )
+            return False
+
         deadline = monotonic() + self._perf_timeout(12)
         generation = getattr(self.device, '_escape_generation', 0)
+        prev_handling = getattr(self.device, '_handling_invitation', False)
         clicked, stable = False, 0
         try:
+            self.device._handling_invitation = True
             # Direct capture avoids recursively handling this invitation through screenshot().
             while monotonic() < deadline:
                 self.device.screenshot()
@@ -222,11 +285,25 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         finally:
             # Preserve the caller's battle guard even when invitation verification fails.
             self.device.detect_record = detect_record
+            self.device._handling_invitation = prev_handling
 
-        # 如果接受邀请则立即执行悬赏任务
+        # 如果接受邀请则立即执行悬赏任务（战斗阶段推迟至战斗外统一刷出调度）
         if clicked and click_button == self.I_G_ACCEPT:
-            self.set_next_run(task='WantedQuests', target=datetime.now().replace(microsecond=0), server=False)
             self.device._accepted_invitation_generation = getattr(self.device, '_accepted_invitation_generation', 0) + 1
+            if is_in_battle_phase(self):
+                pending_count = guard.defer_wanted_schedule(now=monotonic())
+                logger.info(f'Deferred WantedQuests schedule until battle exits (pending={pending_count})')
+            else:
+                self.set_next_run(task='WantedQuests', target=datetime.now().replace(microsecond=0), server=False)
+        elif click_button != self.I_G_ACCEPT:
+            guard.record_dismissed(
+                signature,
+                policy=policy_key,
+                action=getattr(click_button, 'name', str(click_button)),
+                now=monotonic(),
+            )
+            if clicked:
+                self.device._dismissed_invitation_generation = getattr(self.device, '_dismissed_invitation_generation', 0) + 1
         return True
 
     def screenshot(self):

@@ -52,5 +52,5 @@
 | Tako | 3 | 2 | `battle_wait:107`, `battle_wait:112` |
 | TalismanPass | 2 | 0 | — |
 | TrueOrochi | 6 | 4 | `run_true_orochi_battle:108`, `run_true_orochi_battle:119`, `run_true_orochi_battle:132`, `run_true_orochi_battle:156` |
-| WantedQuests | 12 | 7 | `explore:37`, `explore:44`, `trace_one:227`, `execute_mission:309`, `challenge:361`, `all_cooperation_invite:482`, `cooperation_invite:528` |
+| WantedQuests | 12 | 7 | `explore:37`, `explore:44`, `trace_one:232`, `execute_mission:314`, `challenge:366`, `all_cooperation_invite:487`, `cooperation_invite:546` |
 | WeeklyTrifles | 14 | 10 | `click_share:51`, `_save_touch_fish:81`, `_share_collect:133`, `_share_collect:142`, `_share_collect:166`, `_share_area_boss:201`, `_share_secret:236`, `_broken_amulet:297`, `back_boss:182`, `exit_amulet:278` |

@@ -35,9 +35,11 @@ class GeneralBattle(BattleWait, GeneralBuff):
         logger.hr("General battle start", 2)
         if config is None:
             config = GeneralBattleConfig()
-        # 战斗属于时间敏感阶段：跳过拟人点击的会话级长停顿，避免单场战斗被拖过任务流上限。
+        # 战斗属于时间敏感阶段：跳过拟人点击的会话级长停顿，并标记战斗阶段供协作弹窗延迟优化。
         previous_time_critical = getattr(self.device, '_time_critical_clicks', False)
+        previous_in_battle = getattr(self.device, '_in_battle_phase', False)
         self.device._time_critical_clicks = True
+        self.device._in_battle_phase = True
         try:
             # 本人选择的策略是只要进来了就算一次，不管是不是打完了
             # 战斗统计
@@ -55,6 +57,9 @@ class GeneralBattle(BattleWait, GeneralBuff):
                 confirm()
         finally:
             self.device._time_critical_clicks = previous_time_critical
+            self.device._in_battle_phase = previous_in_battle
+            from tasks.WantedQuests.invitation_guard import flush_deferred_wanted_schedule
+            flush_deferred_wanted_schedule(self)
         guard = getattr(self, '_anti_ban_guard', None)
         anti_ban_cfg = getattr(getattr(getattr(self, 'config', None), 'script', None), 'anti_ban', None)
         if guard is not None and anti_ban_cfg is not None:
@@ -114,7 +119,9 @@ class GeneralBattle(BattleWait, GeneralBuff):
         if config is None:
             config = GeneralBattleConfig()
         previous_time_critical = getattr(self.device, '_time_critical_clicks', False)
+        previous_in_battle = getattr(self.device, '_in_battle_phase', False)
         self.device._time_critical_clicks = True
+        self.device._in_battle_phase = True
         try:
             # 如果没有锁定队伍那么在点击准备后才退出的,退四的话就直接退出
             if not config.lock_team_enable and not exit_four:
@@ -177,6 +184,9 @@ class GeneralBattle(BattleWait, GeneralBuff):
             return True
         finally:
             self.device._time_critical_clicks = previous_time_critical
+            self.device._in_battle_phase = previous_in_battle
+            from tasks.WantedQuests.invitation_guard import flush_deferred_wanted_schedule
+            flush_deferred_wanted_schedule(self)
 
     def exit_battle(self, skip_first: bool = False) -> bool:
         """

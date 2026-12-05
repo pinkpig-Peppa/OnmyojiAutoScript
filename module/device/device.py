@@ -41,6 +41,8 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
     _escape_attempts = 0
     _escape_generation = 0
     _accepted_invitation_generation = 0
+    _dismissed_invitation_generation = 0
+    _in_battle_phase = False
     _task_flow_progress_generation = 0
     _task_flow_round_generation = 0
     _task_flow_guard_disabled = False
@@ -93,6 +95,8 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
         self._error_learning = None
         self._screenshot_interval = Timer(0.1)
         self._accepted_invitation_generation = 0
+        self._dismissed_invitation_generation = 0
+        self._in_battle_phase = False
         self._task_flow_progress_generation = 0
         self._task_flow_round_generation = 0
         self.reset_task_recovery()

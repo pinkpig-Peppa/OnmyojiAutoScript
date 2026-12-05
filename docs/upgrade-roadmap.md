@@ -37,7 +37,7 @@
 
 ---
 
-## P1：战斗感知增强 & 体力/奖励闭环优化（待自动化依次执行）
+## P1：战斗感知增强 & 体力/奖励闭环优化（已完成）
 
 - [x] **#6 战斗绿标/红标点击落点拟人化与式神受击框动态微偏**
   - 目标模块：`tasks/Component/GeneralBattle/general_battle.py`、`tasks/Component/GeneralBattle/battle_wait.py`
@@ -48,7 +48,7 @@
 - [x] **#8 探索狗粮满级检测多帧投票防闪烁误判**
   - 目标模块：`tasks/Exploration/script_task.py`、`tasks/Exploration/base.py`
   - 验收标准：准备界面 `满` 字图标受特效闪烁影响易单帧漏检或误检，引入 2 帧确认机制并在换狗粮拖拽时采用贝塞尔拟人拖拽节奏；补充单测。
-- [ ] **#9 悬赏封印协作弹窗智能过滤与战斗外延迟处理优化**
+- [x] **#9 悬赏封印协作弹窗智能过滤与战斗外延迟处理优化**
   - 目标模块：`tasks/base_task.py`、`tasks/WantedQuests/`
   - 验收标准：记录近期已拒接/忽略的协作特征摘要与冷却窗口，避免短时间同特征动画抖动触发重复截图校验开销；补充单测。
 
