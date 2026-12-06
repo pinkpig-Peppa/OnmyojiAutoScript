@@ -8,9 +8,13 @@ import numpy as np
 import random
 from module.atom.click import RuleClick
 from tasks.base_task import BaseTask
+from tasks.Component.GeneralBattle.adaptive_throttle import (
+    AdaptiveScreenshotThrottle,
+    ThrottlePhase,
+)
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.GeneralBattle.battle import Battle
-from tasks.Component.GeneralBattle.battle_wait import battle_wait_strategy, battle_wait_options
+from tasks.Component.GeneralBattle.battle_wait import HookSignal, battle_wait_strategy, battle_wait_options
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_area_boss, page_shikigami_records
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
@@ -185,6 +189,40 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         self.ui_click_until_disappear(self.I_AB_CLOSE_RED, interval=1)
         return result
 
+    def _create_boss_throttle(self, name: str = 'AreaBoss.battle') -> AdaptiveScreenshotThrottle:
+        return AdaptiveScreenshotThrottle(self.device, name=name)
+
+    def _bw_interrupt_areaboss(self, pub, pri) -> HookSignal:
+        throttle = getattr(self, '_boss_throttle', None)
+        if throttle is not None and throttle.is_throttled:
+            hook_enabled = getattr(getattr(pub, 'per_battle', None), 'hook_enabled', set())
+            if (
+                'completion' in hook_enabled
+                or 'prepare' in hook_enabled
+                or not self.is_in_real_battle(False)
+            ):
+                throttle.enter_normal(refresh_stuck=True, reason='area_boss_leave_combat')
+        self.appear_then_click(self.I_OVER_GHOST)
+        return HookSignal.CONTINUE
+
+    def _bw_idle_areaboss(self, pub, pri) -> HookSignal:
+        throttle = getattr(self, '_boss_throttle', None)
+        if throttle is None:
+            return HookSignal.CONTINUE
+        hook_enabled = getattr(getattr(pub, 'per_battle', None), 'hook_enabled', set())
+        pre_or_post_hooks = ('prepare', 'preset', 'green', 'red', 'echo', 'completion')
+        if any(hook in hook_enabled for hook in pre_or_post_hooks):
+            if throttle.is_throttled:
+                throttle.enter_normal(refresh_stuck=True, reason='area_boss_active_hook')
+            return HookSignal.CONTINUE
+        if self.is_in_real_battle(False):
+            if throttle.phase != ThrottlePhase.BOSS_COMBAT:
+                throttle.refresh_stuck_timer(keep_long_battle=True)
+            throttle.tick_combat()
+        elif throttle.is_throttled:
+            throttle.enter_normal(refresh_stuck=True, reason='area_boss_not_in_battle')
+        return HookSignal.CONTINUE
+
     def start_fight(self) -> bool:
         while 1:
             self.screenshot()
@@ -193,11 +231,21 @@ class ScriptTask(Battle, GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
             if not self.appear(self.I_AB_CLOSE_RED):  # 如果这个红色的关闭不见了才可以进行继续
                 break
         strategies, options = self.loadout_from_config(self.config.area_boss.general_battle)
+        strategies['interrupt'] = 'areaboss'
+        strategies['idle'] = 'areaboss'
         options['completion'].check_imgs = [self.I_FIRE, self.I_FILTER]
         self.loadout_show((strategies, options))  # 使用的是默认的策略： strategies
-        with battle_wait_options(**options):
-            win = self.battle_wait()
-            return win
+        throttle = self._create_boss_throttle('AreaBoss.battle')
+        self._boss_throttle = throttle
+        # 进战后立即恢复常规帧率并刷新 stuck_timer
+        throttle.enter_normal(refresh_stuck=True, keep_long_battle=True, reason='area_boss_enter', force=True)
+        try:
+            with battle_wait_strategy(**strategies), battle_wait_options(**options):
+                win = self.battle_wait()
+                return win
+        finally:
+            throttle.restore()
+            self._boss_throttle = None
 
     def setup_ultra(self, floor: AreaBossFloor = AreaBossFloor.ONE) -> bool:
         # 确定进入鬼王界面

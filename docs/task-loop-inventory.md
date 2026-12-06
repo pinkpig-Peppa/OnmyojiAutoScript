@@ -2,14 +2,14 @@
 |---|---:|---:|---|
 | AbyssShadows | 15 | 11 | `check_current_area:267`, `change_area:284`, `goto_abyss_shadows:318`, `select_boss:343`, `find_enemy:373`, `click_emeny_area:452`, `click_emeny_area:497`, `run_general_battle_back:519`, `run_general_battle_back:553`, `click_emeny_area:462`, `click_emeny_area:478` |
 | ActivityShikigami | 9 | 9 | `_run_pass:194`, `_run_pass:220`, `_run_pass:237`, `_run_pass:262`, `_run_ap:284`, `_run_ap:305`, `_run_boss:328`, `start_battle:352`, `run:161` |
-| AreaBoss | 12 | 11 | `go_back:96`, `boss:107`, `boss:127`, `start_fight:189`, `switch_to_level_60:238`, `switch_difficulty:266`, `switch_to_floor_1:281`, `switch_to_floor_10:297`, `switch_to_collect:471`, `switch_to_famous:480`, `switch_to_reward:490` |
+| AreaBoss | 12 | 11 | `go_back:100`, `boss:111`, `boss:131`, `start_fight:227`, `switch_to_level_60:286`, `switch_difficulty:314`, `switch_to_floor_1:329`, `switch_to_floor_10:345`, `switch_to_collect:519`, `switch_to_famous:528`, `switch_to_reward:538` |
 | AutoCheckinBigGod | 2 | 2 | `_read:526`, `_read_until_done:577` |
 | BondlingFairyland | 35 | 20 | `check_load:50`, `catch_battle_wait:71`, `catch_battle_wait:108`, `ensure_enter:133`, `exit_room:174`, `click_fire:188`, `detect_select:312`, `invite_friend:330`, `invite_friend:428`, `check_and_invite:478`, `invite_friend:399`, `invite_friend:405`, `invite_friend:374`, `check_and_invite:471`, `switch_ball:277`, `run_stone:352`, `goto_ball_area:538`, `enter_shikigami_records:593`, `lock_team:607`, `exit_team:710` |
 | BudokaiTournament | 6 | 4 | `start_battle:120`, `battle_wait_daily_training:153`, `battle_wait_cultivation_drills:183`, `_run_daily_training:273` |
 | CollectiveMissions | 10 | 7 | `run:83`, `_donate:200`, `_donate:267`, `select_mission:288`, `_soul:326`, `_feed:373`, `_feed:382` |
 | DailyTrifles | 11 | 0 | — |
 | Delegation | 5 | 0 | — |
-| DemonEncounter | 18 | 11 | `execute_boss:229`, `execute_lantern:287`, `_box:394`, `_box:400`, `_mail:444`, `_battle:484`, `_realm:507`, `_boss:526`, `_mail:456`, `_battle:492`, `_mail:460` |
+| DemonEncounter | 18 | 11 | `execute_lantern:297`, `_box:404`, `_box:410`, `_mail:454`, `_battle:494`, `_realm:517`, `_boss:536`, `execute_boss:235`, `_mail:466`, `_battle:502`, `_mail:470` |
 | DemonRetreat | 4 | 4 | `run:72`, `goto_demon_retreat:110`, `battle_wait:237`, `run_demon_battle:199` |
 | Dokan | 22 | 15 | `dokan_choose_attack_priority:468`, `goto_main:534`, `enter_dokan:580`, `find_dokan:723`, `creat_dokan:761`, `quit_battle:895`, `click_until_smt_disappear:1004`, `goto_dokan_scene:556`, `find_all_element:795`, `find_challengeable:654`, `find_challengeable:715`, `detect_safe_area:64`, `detect_safe_area:66`, `detect_safe_area:69`, `detect_safe_area:71` |
 | Duel | 6 | 3 | `run:44`, `enter_battle:116`, `duel_exit_battle:207` |
