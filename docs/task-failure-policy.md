@@ -28,7 +28,7 @@ GUI 的「执行任务失败后设定」（`scheduler.failure_interval`）决定
   - `chess_repeat_unrestricted` 仅在活动 `TaskFlowGuard(command='Chess')` 且非协战弹窗期间豁免对弈竞猜重复押注点击限制。
 - **拟人点击与本地错误经验学习（`human_click` & `error_learning`）**：
   - `RuleClick` 统一采用截断高斯区域采样；`Control.click` 在 `window_message`（含桌面客户端与模拟器）上注入最小急动度三次贝塞尔悬停轨迹并在异常中断时保证按键释放，在触摸后端仅保持驻留按压而不产生滑动。
-  - `error_learning` 以本机 SQLite 记录有界恢复经验（最多 5000 条、30 天过期，绝不存储可执行动作或点击坐标），仅在同一任务/设备/模式连续两次恢复后任务明确成功时复用稳定等待时长与首选页面识别顺序；可通过 `python dev_tools/error_learning.py show|export|clear --all` 审计或清空。
+  - `error_learning` 以本机 SQLite 记录有界恢复经验（最多 5000 条、单上下文上限 200 条、30 天硬过期、14 天未命中衰减与版本更新失效定期清理，绝不存储可执行动作或点击坐标），仅在同一任务/设备/模式连续两次恢复后任务明确成功时复用稳定等待时长与首选页面识别顺序；可通过 `python dev_tools/error_learning.py show|export|prune|clear --all` 审计、手动清理或清空。
 - **跨进程 RPC 与部署安全基线**：
   - OCR 与图像 RPC 服务统一采用无 `pickle` 的有界二进制数组编解码器（`module/base/array_codec.py`），彻底拒绝任意 `pickle` 载荷；单机默认监听 `127.0.0.1`，WebUI 未配置口令时自动拒绝非回环来源请求。
 

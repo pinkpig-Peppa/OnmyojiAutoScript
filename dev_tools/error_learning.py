@@ -1,9 +1,10 @@
-"""Inspect/export/clear local recovery experience; no game interaction."""
+"""Inspect/export/prune/clear local recovery experience; no game interaction."""
 import argparse
 from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import sys
 
 
 def main():
@@ -13,9 +14,11 @@ def main():
         type=Path,
         default=Path(__file__).resolve().parents[1] / 'config/error_learning.sqlite3',
     )
-    parser.add_argument('operation', choices=('show', 'export', 'clear'))
+    parser.add_argument('operation', choices=('show', 'export', 'prune', 'clear'))
     parser.add_argument('--output', type=Path)
     parser.add_argument('--all', action='store_true', help='Explicitly clear all local learning records')
+    parser.add_argument('--app-version', default='', help='Current app version for prune version invalidation')
+    parser.add_argument('--no-vacuum', action='store_true', help='Skip SQLite VACUUM during prune')
     args = parser.parse_args()
     if args.operation == 'clear' and not args.all:
         parser.error('clear requires --all')
@@ -25,6 +28,19 @@ def main():
         parser.error('output must not overwrite the database')
     if not args.db.exists():
         print('No learning records yet.')
+        return
+    if args.operation == 'prune':
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from module.device.error_learning import ExperienceStore
+
+        warnings = []
+        store = ExperienceStore(args.db, warn=warnings.append, app_version=args.app_version)
+        summary = store.prune(force=True, vacuum=not args.no_vacuum)
+        if warnings:
+            parser.exit(1, f'Unable to prune learning records: {warnings[-1]}\n')
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     try:
         mode = 'rw' if args.operation == 'clear' else 'ro'
