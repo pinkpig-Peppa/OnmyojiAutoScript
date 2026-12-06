@@ -77,6 +77,132 @@ def random_delay(min_value: float = 1.0, max_value: float = 2.0, decimal: int = 
     random_float_in_range = random.uniform(min_value, max_value)
     return (round(random_float_in_range, decimal))
 
+
+def normalize_progress_ratio(progress: float | None) -> float | None:
+    """将突破进度（0~1 小数或 0~100 百分数）归一化到 [0.0, 1.0]。"""
+    if progress is None or isinstance(progress, bool):
+        return None
+    try:
+        val = float(progress)
+    except (TypeError, ValueError):
+        return None
+    if val != val or val < 0.0:
+        return None
+    if val > 1.0:
+        val /= 100.0
+    return max(0.0, min(1.0, val))
+
+
+def compute_congestion_level(
+    *,
+    progress: float | None = None,
+    attackable_count: int | None = None,
+    finished_count: int = 0,
+    view_capacity: int = 8,
+    contention_streak: int = 0,
+    reward_90_visible: bool = False,
+) -> float:
+    """根据突破进度、视图剩余可攻目标数与空点抢夺冲突连击平滑计算拥塞度 [0.0, 1.0]。"""
+    eff_progress = normalize_progress_ratio(progress) or 0.0
+    if reward_90_visible:
+        eff_progress = max(eff_progress, 0.90)
+    cap = max(1, int(view_capacity))
+    fin = max(0, int(finished_count))
+    if fin > 0:
+        eff_progress = max(eff_progress, 0.70 + 0.30 * min(1.0, fin / cap))
+
+    progress_pressure = max(0.0, min(1.0, (eff_progress - 0.50) / 0.45))
+
+    if attackable_count is None:
+        scarcity_pressure = 0.0
+    else:
+        rem = max(0, int(attackable_count))
+        scarcity_pressure = max(0.0, min(1.0, (5 - rem) / 4.0))
+
+    streak = max(0, int(contention_streak))
+    collision_pressure = max(0.0, min(1.0, streak * 0.35))
+
+    congestion = 0.45 * progress_pressure + 0.35 * scarcity_pressure + 0.20 * collision_pressure
+    if streak > 0:
+        congestion = max(congestion, min(1.0, 0.35 * streak))
+    if eff_progress >= 0.90 and attackable_count is not None and int(attackable_count) <= 2:
+        congestion = max(congestion, 0.80)
+    return round(max(0.0, min(1.0, congestion)), 4)
+
+
+def compute_congestion_backoff_range(
+    *,
+    progress: float | None = None,
+    attackable_count: int | None = None,
+    finished_count: int = 0,
+    view_capacity: int = 8,
+    contention_streak: int = 0,
+    reward_90_visible: bool = False,
+    random_delay_enabled: bool = True,
+    base_min: float = 1.0,
+    base_max: float = 2.0,
+    max_backoff: float = 9.0,
+) -> tuple[float, float, float]:
+    """计算动态拥塞退避随机等待区间 ``(min_seconds, max_seconds, congestion)``。"""
+    congestion = compute_congestion_level(
+        progress=progress,
+        attackable_count=attackable_count,
+        finished_count=finished_count,
+        view_capacity=view_capacity,
+        contention_streak=contention_streak,
+        reward_90_visible=reward_90_visible,
+    )
+    cap = max(0.0, float(max_backoff))
+    if random_delay_enabled:
+        b_min = max(0.0, float(base_min))
+        b_max = max(b_min, float(base_max))
+        low = min(cap, b_min + congestion * 2.5)
+        high = min(cap, max(low, b_max + congestion * 6.0))
+        return round(low, 2), round(high, 2), congestion
+
+    if congestion < 0.20:
+        return 0.0, 0.0, congestion
+    eff = (congestion - 0.20) / 0.80
+    low = min(cap, 0.6 + eff * 2.4)
+    high = min(cap, max(low, 1.5 + eff * 5.5))
+    return round(low, 2), round(high, 2), congestion
+
+
+def sample_congestion_backoff(
+    *,
+    progress: float | None = None,
+    attackable_count: int | None = None,
+    finished_count: int = 0,
+    view_capacity: int = 8,
+    contention_streak: int = 0,
+    reward_90_visible: bool = False,
+    random_delay_enabled: bool = True,
+    base_min: float = 1.0,
+    base_max: float = 2.0,
+    max_backoff: float = 9.0,
+    rng=None,
+    decimal: int = 2,
+) -> tuple[float, float, float, float]:
+    """在动态拥塞退避区间内采样实际等待秒数，返回 ``(delay, low, high, congestion)``。"""
+    low, high, congestion = compute_congestion_backoff_range(
+        progress=progress,
+        attackable_count=attackable_count,
+        finished_count=finished_count,
+        view_capacity=view_capacity,
+        contention_streak=contention_streak,
+        reward_90_visible=reward_90_visible,
+        random_delay_enabled=random_delay_enabled,
+        base_min=base_min,
+        base_max=base_max,
+        max_backoff=max_backoff,
+    )
+    if high <= 0.0:
+        return 0.0, low, high, congestion
+    chooser = rng if rng is not None else random
+    delay = round(chooser.uniform(low, high), decimal)
+    return delay, low, high, congestion
+
+
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
     medal_grid: ImageGrid = None
     DEFAULT_FAIL_COOLDOWN_SECONDS = 600.0
@@ -85,6 +211,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
     MIN_FINGERPRINT_STD = 0.025
     VIEW_LIST_ROI = (418, 125, 666, 535)
     MAX_FINGERPRINT_ENTRIES = 64
+    MAX_CONGESTION_BACKOFF_SECONDS = 9.0
+    MAX_CONTENTION_STREAK = 5
 
     def run(self):
         """
@@ -137,7 +265,11 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                     ryou_toppa_start_flag = False
                     break
                 # 出现寮奖励， 说明寮突已开
-                elif self.appear(self.I_RYOU_REWARD, threshold=0.8) or self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
+                elif self.appear(self.I_RYOU_REWARD_90, threshold=0.8):
+                    self._reward_90_seen = True
+                    ryou_toppa_start_flag = True
+                    break
+                elif self.appear(self.I_RYOU_REWARD, threshold=0.8):
                     ryou_toppa_start_flag = True
                     break
 
@@ -169,6 +301,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         # 开始突破
         # --------------------------------------------------------------------------------------------------------------
         self.clear_all_failed_areas()
+        self.reset_congestion_state(preserve_reward_90=True)
         success = True
         stuck_flush_count = 0
         while 1:
@@ -436,6 +569,73 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         self._view_failed_map().clear()
         self._failed_fingerprints_list().clear()
 
+    def reset_congestion_state(self, *, preserve_reward_90: bool = False) -> None:
+        self._contention_streak = 0
+        self._last_view_stats = None
+        if not preserve_reward_90:
+            self._reward_90_seen = False
+
+    def record_contention_conflict(self) -> int:
+        streak = min(
+            self.MAX_CONTENTION_STREAK,
+            max(0, int(getattr(self, '_contention_streak', 0) or 0)) + 1,
+        )
+        self._contention_streak = streak
+        return streak
+
+    def record_contention_clear(self, *, full_reset: bool = False) -> int:
+        if full_reset:
+            self._contention_streak = 0
+            return 0
+        streak = max(0, int(getattr(self, '_contention_streak', 0) or 0) - 1)
+        self._contention_streak = streak
+        return streak
+
+    def _random_delay_enabled(self) -> bool:
+        cfg = getattr(self, 'config', None)
+        ryou = getattr(cfg, 'ryou_toppa', None)
+        raid = getattr(ryou, 'raid_config', None)
+        return bool(getattr(raid, 'random_delay', False))
+
+    def estimate_congestion_state(self, *, progress: float | None = None) -> dict:
+        view_stats = getattr(self, '_last_view_stats', None) or {}
+        attackable = view_stats.get('attackable')
+        finished = int(view_stats.get('finished', 0) or 0)
+        view_capacity = int(view_stats.get('total', len(area_map)) or len(area_map))
+        reward_90_visible = bool(getattr(self, '_reward_90_seen', False))
+        if not reward_90_visible:
+            reward_90_asset = getattr(self, 'I_RYOU_REWARD_90', None)
+            if reward_90_asset is not None and callable(getattr(self, 'appear', None)):
+                try:
+                    if self.appear(reward_90_asset, threshold=0.8):
+                        reward_90_visible = True
+                        self._reward_90_seen = True
+                except Exception:
+                    pass
+        streak = max(0, int(getattr(self, '_contention_streak', 0) or 0))
+        return {
+            'progress': progress,
+            'attackable_count': attackable,
+            'finished_count': finished,
+            'view_capacity': view_capacity,
+            'contention_streak': streak,
+            'reward_90_visible': reward_90_visible,
+        }
+
+    def plan_attack_backoff(self, *, progress: float | None = None, rng=None) -> tuple[float, float, float, float]:
+        state = self.estimate_congestion_state(progress=progress)
+        return sample_congestion_backoff(
+            progress=state['progress'],
+            attackable_count=state['attackable_count'],
+            finished_count=state['finished_count'],
+            view_capacity=state['view_capacity'],
+            contention_streak=state['contention_streak'],
+            reward_90_visible=state['reward_90_visible'],
+            random_delay_enabled=self._random_delay_enabled(),
+            max_backoff=self.MAX_CONGESTION_BACKOFF_SECONDS,
+            rng=rng,
+        )
+
     @staticmethod
     def _medal_rank_rules() -> tuple[tuple[int, object], ...]:
         return (
@@ -491,13 +691,13 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         image = getattr(getattr(self, 'device', None), 'image', None)
         skip_difficult = self._skip_difficult_enabled()
         candidates: list[tuple[int, int]] = []
-        saw_finished = False
+        finished_count = 0
 
         for idx in range(len(area_map)):
             f1, f2 = area_map[idx].get("fail_sign")
             f3, f4 = area_map[idx].get("finished_sign")
             if self.appear(f3, threshold=0.8) or self.appear(f4, threshold=0.8):
-                saw_finished = True
+                finished_count += 1
                 continue
             if self.is_area_blacklisted(idx, image=image, now=now, check_fingerprint=skip_difficult):
                 logger.info('Area [%s] is in failed cooldown blacklist, skip.' % str(idx + 1))
@@ -508,6 +708,13 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                 continue
             rank = self.detect_area_medal_rank(image, idx)
             candidates.append((idx, rank))
+
+        saw_finished = finished_count > 0
+        self._last_view_stats = {
+            'attackable': len(candidates),
+            'finished': finished_count,
+            'total': len(area_map),
+        }
 
         if not candidates:
             return None, saw_finished
@@ -577,11 +784,14 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         raw_img = getattr(getattr(self, 'device', None), 'image', None)
         pre_attack_image = raw_img.copy() if isinstance(raw_img, np.ndarray) else raw_img
 
-        # 正式进攻会设定 2s - 10s 的随机延迟，避免攻击间隔及其相近被检测为脚本。
-        if self.config.ryou_toppa.raid_config.random_delay:
-            delay = random_delay()
+        # 根据剩余突破进度、可用目标密度与近期抢夺冲突动态调节进攻前等待区间
+        delay, low, high, congestion = self.plan_attack_backoff()
+        if delay > 0:
+            logger.info(
+                f'RyouToppa dynamic backoff: {delay:.2f}s '
+                f'(range=[{low:.2f}s, {high:.2f}s], congestion={congestion:.2f})'
+            )
             time.sleep(delay)
-
 
         rcl = area_map[index].get("rule_click")
         # 塔塔开！
@@ -592,6 +802,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                 self.screenshot()
                 if click_failure_count >= 5 or attack_timer.reached():
                     logger.warning("Click failure or timeout, check your click position")
+                    self.record_contention_conflict()
                     self.record_failed_area(index, image=pre_attack_image, remember_fingerprint=False)
                     return False
                 if not self.appear(self.I_TOPPA_RECORD, threshold=0.85):
@@ -603,8 +814,10 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                     logger.info("Start attach area [%s]" % str(index + 1))
                     battle_ok = self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
                     if battle_ok:
+                        self.record_contention_clear(full_reset=True)
                         self.on_area_victory(index)
                     else:
+                        self.record_contention_clear(full_reset=False)
                         self.record_failed_area(
                             index,
                             image=pre_attack_image,
@@ -626,6 +839,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                         )
                         self.device.click(x=320, y=120, control_name='RYOU_CLOSE_MODAL')
                         time.sleep(0.6)
+                        self.record_contention_conflict()
                         self.record_failed_area(index, image=pre_attack_image, remember_fingerprint=False)
                         return False
                     if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=2, threshold=0.8):
@@ -633,6 +847,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
                         continue
                 if prev and prev.get('name') == rcl.name and not prev.get('changed'):
                     logger.warning('Area [%s] card click had no response, skipping area' % str(index + 1))
+                    self.record_contention_conflict()
                     self.record_failed_area(index, image=pre_attack_image, remember_fingerprint=False)
                     return False
                 if self.click(rcl, interval=5):
