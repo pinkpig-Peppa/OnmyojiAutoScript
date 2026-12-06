@@ -5,8 +5,10 @@
 import inspect
 import inflection
 import random
+import re
 from contextlib import contextmanager
-from typing import Union
+from enum import Enum
+from typing import Callable, Union
 from datetime import datetime, timedelta
 from pathlib import Path
 from time import monotonic, sleep, time
@@ -23,7 +25,7 @@ from module.base.timer import Timer
 from module.config.config import Config
 from module.device.confirm_retry import click_confirm_once
 from module.device.device import Device
-from module.exception import ScriptError, TaskRecoveryFailed
+from module.exception import ScriptError, TaskEnd, TaskRecoveryFailed
 from module.logger import logger
 from module.ocr.base_ocr import OcrMode
 
@@ -32,6 +34,144 @@ from tasks.Component.config_base import Time
 from tasks.GlobalGame.assets import GlobalGameAssets
 from tasks.GlobalGame.config_emergency import FriendInvitation
 
+
+class ResourceDepletionKind(str, Enum):
+    """Canonical categories of consumable depletion in climb/scroll/farm tasks."""
+    STAMINA = 'stamina'
+    TICKET = 'ticket'
+    UNKNOWN = 'unknown'
+
+
+class ResourceDepletedError(Exception):
+    """Control-flow signal raised when stamina or activity tickets are depleted.
+
+    Tasks should catch this to exit gracefully and reschedule ``next_run`` by
+    the resource's recovery period (raising ``TaskEnd`` with ``success=True``)
+    so the scheduler switches tasks smoothly without triggering 3-strike alerts.
+    """
+
+    def __init__(
+        self,
+        kind: ResourceDepletionKind = ResourceDepletionKind.UNKNOWN,
+        reason: str = '',
+        *,
+        popup_text: str = '',
+        recovery_minutes: float | None = None,
+        climb_type: str | None = None,
+    ) -> None:
+        self.kind = kind
+        self.reason = reason or f'{kind.value}_depleted'
+        self.popup_text = popup_text
+        self.recovery_minutes = recovery_minutes
+        self.climb_type = climb_type
+        super().__init__(self.reason)
+
+
+# Ticket / attempt phrases are checked BEFORE generic stamina phrases so that
+# "活动体力不足" maps to TICKET rather than standard stamina.
+_TICKET_DEPLETION_KEYWORDS: tuple[str, ...] = (
+    '活动体力不足',
+    '活动体力不够',
+    '爬塔门票不足',
+    '门票不足',
+    '门票不够',
+    '门票已用完',
+    '门票已耗尽',
+    '挑战券不足',
+    '入场券不足',
+    '挑战次数不足',
+    '剩余次数不足',
+    '今日次数已用完',
+    '今日次数不足',
+    '次数已用尽',
+    '次数不足',
+    '绘卷次数不足',
+    '购买门票',
+    '购买挑战券',
+    '道具不足',
+    '消耗品不足',
+)
+
+_STAMINA_DEPLETION_KEYWORDS: tuple[str, ...] = (
+    '体力不足',
+    '体力不够',
+    '体力已耗尽',
+    '体力耗尽',
+    '购买体力',
+    '补充体力',
+    '前往购买体力',
+    '勾玉购买体力',
+    '是否购买体力',
+)
+
+_RESOURCE_POPUP_WHITESPACE_RE = re.compile(r'[\s\u3000,，。.!！?？:：;；·•\-—_()（）【】\[\]]+')
+STAMINA_RECOVERY_MINUTES_PER_POINT = 5.0
+DEFAULT_STAMINA_RECOVERY_MINUTES = 60.0
+DEFAULT_TICKET_RECOVERY_MINUTES = 120.0
+DEFAULT_UNKNOWN_RECOVERY_MINUTES = 60.0
+
+
+def classify_resource_depletion_text(text: str | None) -> ResourceDepletionKind | None:
+    """Classify OCR text from a modal dialog into STAMINA / TICKET depletion, or None."""
+    if not text:
+        return None
+    normalized = _RESOURCE_POPUP_WHITESPACE_RE.sub('', str(text))
+    if not normalized:
+        return None
+    for kw in _TICKET_DEPLETION_KEYWORDS:
+        if kw in normalized:
+            return ResourceDepletionKind.TICKET
+    for kw in _STAMINA_DEPLETION_KEYWORDS:
+        if kw in normalized:
+            return ResourceDepletionKind.STAMINA
+    return None
+
+
+def compute_resource_recovery_time(
+    kind: ResourceDepletionKind,
+    *,
+    now: datetime | None = None,
+    recovery_minutes: float | None = None,
+    required_amount: int | None = None,
+    current_amount: int | None = None,
+    wait_until_daily_reset: bool = False,
+    daily_reset_hour: int = 0,
+    daily_reset_minute: int = 5,
+    min_minutes: float = 15.0,
+    max_minutes: float = 360.0,
+) -> datetime:
+    """Compute the next scheduled run time aligned to resource recovery period."""
+    ref = (now or datetime.now()).replace(microsecond=0)
+
+    if recovery_minutes is not None:
+        try:
+            explicit = float(recovery_minutes)
+        except (TypeError, ValueError):
+            explicit = 0.0
+        if explicit > 0.0:
+            return ref + timedelta(minutes=explicit)
+
+    if wait_until_daily_reset and kind == ResourceDepletionKind.TICKET:
+        hour = max(0, min(23, int(daily_reset_hour)))
+        minute = max(0, min(59, int(daily_reset_minute)))
+        reset_target = ref.replace(hour=hour, minute=minute, second=0)
+        if reset_target <= ref:
+            reset_target += timedelta(days=1)
+        return reset_target
+
+    if kind == ResourceDepletionKind.STAMINA:
+        if required_amount is not None and current_amount is not None:
+            deficit = max(0, int(required_amount) - max(0, int(current_amount)))
+            if deficit > 0:
+                minutes = deficit * STAMINA_RECOVERY_MINUTES_PER_POINT
+                minutes = max(float(min_minutes), min(float(max_minutes), minutes))
+                return ref + timedelta(minutes=minutes)
+        return ref + timedelta(minutes=DEFAULT_STAMINA_RECOVERY_MINUTES)
+
+    if kind == ResourceDepletionKind.TICKET:
+        return ref + timedelta(minutes=DEFAULT_TICKET_RECOVERY_MINUTES)
+
+    return ref + timedelta(minutes=DEFAULT_UNKNOWN_RECOVERY_MINUTES)
 
 
 class BaseTask(GlobalGameAssets, CostumeBase):
@@ -1176,3 +1316,173 @@ class BaseTask(GlobalGameAssets, CostumeBase):
 
     def save_image(self, task_name=None, content=None, wait_time=2, image_type=False, push_flag=False, level=3):
         logger.info(f'Save image: {task_name}')
+
+    # ------------------------------------------------------------------------------------------------------------------
+    # Generic stamina / ticket depletion popup guard & smooth task rescheduling (P3 #15)
+    # ------------------------------------------------------------------------------------------------------------------
+    _O_RESOURCE_POPUP = RuleOcr(
+        roi=(340, 190, 600, 260),
+        area=(340, 190, 600, 260),
+        mode='Full',
+        method='Default',
+        keyword='',
+        name='resource_depletion_popup',
+    )
+
+    def _has_resource_popup_chrome(self) -> bool:
+        """Fast template gate avoiding OCR calls when no modal dialog button is visible."""
+        for attr in (
+            'I_UI_CANCEL',
+            'I_UI_CANCEL_SAMLL',
+            'I_UI_CANCEL_OLD',
+            'I_UI_GOTIT_SMALL',
+            'I_UI_CONFIRM',
+            'I_UI_CONFIRM_SAMLL',
+            'I_UI_CONFIRM_OLD',
+            'I_UI_BACK_RED',
+        ):
+            asset = getattr(self, attr, None)
+            if asset is not None and self.appear(asset):
+                return True
+        return False
+
+    def _read_resource_popup_text(self, image=None) -> str:
+        img = image if image is not None else getattr(getattr(self, 'device', None), 'image', None)
+        if img is None:
+            return ''
+        try:
+            boxed = self._O_RESOURCE_POPUP.detect_and_ocr(img)
+        except Exception as exc:
+            logger.debug(f'[ResourceGuard] Popup OCR skipped: {exc}')
+            return ''
+        if not boxed:
+            return ''
+        parts: list[str] = []
+        for item in boxed:
+            text = getattr(item, 'ocr_text', None)
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+        return ' '.join(parts)
+
+    def detect_resource_depletion_popup(
+        self,
+        image=None,
+        *,
+        force_ocr: bool = False,
+        extra_texts: tuple[str, ...] = (),
+    ) -> tuple[ResourceDepletionKind, str] | None:
+        """Detect stamina/ticket depletion modal popups without buying or triggering errors."""
+        for text in extra_texts:
+            kind = classify_resource_depletion_text(text)
+            if kind is not None:
+                return kind, str(text)
+
+        if not force_ocr and not self._has_resource_popup_chrome():
+            return None
+
+        popup_text = self._read_resource_popup_text(image=image)
+        kind = classify_resource_depletion_text(popup_text)
+        if kind is not None:
+            return kind, popup_text
+        return None
+
+    def dismiss_resource_depletion_popup(self, max_attempts: int = 3) -> bool:
+        """Dismiss a stamina/ticket popup safely via cancel/close buttons (never clicks confirm/buy)."""
+        dismiss_attrs = (
+            'I_UI_CANCEL',
+            'I_UI_CANCEL_SAMLL',
+            'I_UI_CANCEL_OLD',
+            'I_UI_GOTIT_SMALL',
+            'I_UI_BACK_RED',
+        )
+        dismissed = False
+        attempts = max(1, int(max_attempts))
+        for _ in range(attempts):
+            clicked = False
+            for attr in dismiss_attrs:
+                asset = getattr(self, attr, None)
+                if asset is not None and self.appear_then_click(asset, interval=0.8):
+                    clicked = True
+                    dismissed = True
+                    break
+            if not clicked:
+                break
+            sleep(0.4)
+            self.screenshot()
+            if not any(
+                getattr(self, attr, None) is not None and self.appear(getattr(self, attr))
+                for attr in dismiss_attrs
+            ):
+                break
+        return dismissed
+
+    def reschedule_after_resource_depletion(
+        self,
+        task: str | None = None,
+        *,
+        kind: ResourceDepletionKind = ResourceDepletionKind.UNKNOWN,
+        recovery_minutes: float | None = None,
+        required_amount: int | None = None,
+        current_amount: int | None = None,
+        wait_until_daily_reset: bool = False,
+        reason: str = '',
+        now: datetime | None = None,
+    ) -> datetime:
+        """Reschedule task ``next_run`` by resource recovery period with ``success=True``.
+
+        Using ``success=True`` and an explicit ``target`` ensures the scheduler switches
+        to other pending tasks smoothly without incrementing consecutive failure strikes.
+        """
+        task_name = task or self.get_task_name()
+        target = compute_resource_recovery_time(
+            kind,
+            now=now,
+            recovery_minutes=recovery_minutes,
+            required_amount=required_amount,
+            current_amount=current_amount,
+            wait_until_daily_reset=wait_until_daily_reset,
+        )
+        detail = f' ({reason})' if reason else ''
+        logger.info(
+            f'[ResourceDepleted] Task `{task_name}` {kind.value} depleted{detail}; '
+            f'gracefully reschedule next_run -> {target}'
+        )
+        self.set_next_run(task=task_name, finish=True, success=True, server=False, target=target)
+        return target
+
+    def graceful_exit_on_resource_depletion(
+        self,
+        task: str | None = None,
+        *,
+        kind: ResourceDepletionKind = ResourceDepletionKind.UNKNOWN,
+        recovery_minutes: float | None = None,
+        required_amount: int | None = None,
+        current_amount: int | None = None,
+        wait_until_daily_reset: bool = False,
+        reason: str = '',
+        cleanup: Callable[[], None] | None = None,
+        dismiss_popup: bool = True,
+        now: datetime | None = None,
+    ) -> None:
+        """Dismiss depletion popup, run best-effort cleanup, reschedule, and raise ``TaskEnd``."""
+        if dismiss_popup:
+            try:
+                self.dismiss_resource_depletion_popup()
+            except Exception as exc:
+                logger.warning(f'[ResourceDepleted] Popup dismiss failed safely: {exc}')
+        if callable(cleanup):
+            try:
+                cleanup()
+            except Exception as exc:
+                logger.warning(f'[ResourceDepleted] Cleanup callback failed safely: {exc}')
+        self.reschedule_after_resource_depletion(
+            task=task,
+            kind=kind,
+            recovery_minutes=recovery_minutes,
+            required_amount=required_amount,
+            current_amount=current_amount,
+            wait_until_daily_reset=wait_until_daily_reset,
+            reason=reason,
+            now=now,
+        )
+        raise TaskEnd

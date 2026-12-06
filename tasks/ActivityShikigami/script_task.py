@@ -18,7 +18,11 @@ from module.base.timer import Timer
 from module.exception import TaskEnd
 from module.logger import logger
 
-from tasks.base_task import BaseTask
+from tasks.base_task import (
+    BaseTask,
+    ResourceDepletedError,
+    ResourceDepletionKind,
+)
 from tasks.Component.GeneralBattle.battle_wait import battle_wait_strategy, battle_wait_options
 from tasks.Component.GeneralBattle.battle import Battle
 from tasks.ActivityShikigami.assets import ActivityShikigamiAssets
@@ -148,10 +152,56 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
     更新前请先看 ./README.md
     """
 
+    def _safe_exit_climb_battle_view(self, max_steps: int = 8) -> None:
+        """Bounded back-out from a climb battle screen after resource depletion."""
+        self.dismiss_resource_depletion_popup()
+        for _ in range(max(1, int(max_steps))):
+            self.screenshot()
+            if self.appear(self.I_TO_BATTLE_MAIN) or self.appear(self.I_TO_BATTLE_BOSS):
+                return
+            if self.appear_then_click(self.I_UI_CANCEL, interval=1.0):
+                continue
+            if self.appear_then_click(self.I_UI_CANCEL_SAMLL, interval=1.0):
+                continue
+            if self.appear_then_click(self.I_UI_BACK_CIRCLE, interval=1.5):
+                continue
+            if self.appear_then_click(self.I_UI_BACK_YELLOW, interval=2.0):
+                continue
+            if self.appear_then_click(self.I_UI_BACK_RED, interval=1.5):
+                continue
+            sleep(0.5)
+
+    @staticmethod
+    def _climb_default_resource_kind(climb_type: str) -> ResourceDepletionKind:
+        if climb_type in ('ap', 'ap100'):
+            return ResourceDepletionKind.STAMINA
+        if climb_type in ('pass', 'boss'):
+            return ResourceDepletionKind.TICKET
+        return ResourceDepletionKind.UNKNOWN
+
+    def _choose_depletion_recovery_kind(self) -> ResourceDepletionKind:
+        depleted = getattr(self, '_depleted_resources', {}) or {}
+        kinds = set(depleted.values())
+        if ResourceDepletionKind.STAMINA in kinds:
+            return ResourceDepletionKind.STAMINA
+        if ResourceDepletionKind.TICKET in kinds:
+            return ResourceDepletionKind.TICKET
+        return ResourceDepletionKind.UNKNOWN
+
     def run(self) -> None:
         self.limit_time: timedelta = self.conf.general_climb.limit_time_v
+        self._depleted_resources: dict[str, ResourceDepletionKind] = {}
+        stamina_exhausted = False
+        timed_out = False
         #
         for climb_type in self.conf.general_climb.run_sequence_v:
+            if stamina_exhausted and climb_type in ('ap', 'ap100'):
+                logger.info(
+                    f'[ResourceDepleted] Skip climb type `{climb_type}` because stamina is already depleted'
+                )
+                self._depleted_resources[climb_type] = ResourceDepletionKind.STAMINA
+                self.switch_next()
+                continue
             # 进入到活动的主页面，不是具体的战斗页面
             self.goto_page(game.page_climb_act)
             try:
@@ -168,7 +218,17 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
                         continue
                     if self.appear_then_click(self.I_UI_BACK_RED, interval=1.5):
                         continue
+            except ResourceDepletedError as e:
+                logger.warning(
+                    f'[ResourceDepleted] Climb type `{climb_type}` stopped cleanly '
+                    f'({e.kind.value}: {e.reason}); degrading to next climb mode'
+                )
+                self._depleted_resources[climb_type] = e.kind
+                if e.kind == ResourceDepletionKind.STAMINA:
+                    stamina_exhausted = True
+                self._safe_exit_climb_battle_view()
             except LimitTimeOut as e:
+                timed_out = True
                 break
             finally:
                 # 切换下一个爬塔类型
@@ -179,7 +239,16 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
         self.goto_page(game.page_main)
         if self.conf.general_climb.active_souls_clean:
             self.set_next_run(task='SoulsTidy', success=False, finish=False, target=datetime.now())
-        self.set_next_run(task="ActivityShikigami", success=True)
+        if self._depleted_resources and not timed_out:
+            recovery_kind = self._choose_depletion_recovery_kind()
+            summary = ','.join(f'{k}:{v.value}' for k, v in self._depleted_resources.items())
+            self.reschedule_after_resource_depletion(
+                task='ActivityShikigami',
+                kind=recovery_kind,
+                reason=summary,
+            )
+        else:
+            self.set_next_run(task="ActivityShikigami", success=True)
         raise TaskEnd
 
     def _run_pass(self):
@@ -252,7 +321,11 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
             self.lock_team(self.conf.general_battle)
             if not self.check_tickets_enough():
                 logger.warning(f'No tickets left, wait for next time')
-                break
+                raise ResourceDepletedError(
+                    kind=self._climb_default_resource_kind(self.climb_type),
+                    reason=f'{self.climb_type}_tickets_exhausted',
+                    climb_type=self.climb_type,
+                )
             if self.conf.general_climb.random_sleep:
                 random_sleep(probability=0.2)
             if self.start_battle():
@@ -295,7 +368,11 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
             self.lock_team(self.conf.general_battle)
             if not self.check_tickets_enough():
                 logger.warning(f'No tickets left, wait for next time')
-                break
+                raise ResourceDepletedError(
+                    kind=self._climb_default_resource_kind(self.climb_type),
+                    reason=f'{self.climb_type}_tickets_exhausted',
+                    climb_type=self.climb_type,
+                )
             if self.conf.general_climb.random_sleep:
                 random_sleep(probability=0.2)
             if self.start_battle():
@@ -332,6 +409,13 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
             if not self.ocr_appear(self.O_FIRE):
                 self.appear_then_click(self.I_CHECK_BATTLE_BOSS, interval=4)
                 continue
+            if not self.check_tickets_enough():
+                logger.warning(f'No boss tickets left, wait for next time')
+                raise ResourceDepletedError(
+                    kind=ResourceDepletionKind.TICKET,
+                    reason='boss_tickets_exhausted',
+                    climb_type=self.climb_type,
+                )
 
             if self.conf.general_climb.random_sleep:
                 random_sleep(probability=0.2)
@@ -353,7 +437,30 @@ class ScriptTask(StateMachine, GameUi, Battle, BaseActivity, SwitchSoul, Activit
             self.screenshot()
             if self.is_in_battle(False):
                 break
+            depleted = self.detect_resource_depletion_popup()
+            if depleted is not None:
+                kind, popup_text = depleted
+                logger.warning(
+                    f'Climb {self.climb_type} detected {kind.value} depletion popup: {popup_text}'
+                )
+                self.dismiss_resource_depletion_popup()
+                raise ResourceDepletedError(
+                    kind=kind,
+                    reason=popup_text or f'{self.climb_type}_{kind.value}_popup',
+                    popup_text=popup_text,
+                    climb_type=self.climb_type,
+                )
             if click_times >= max_times:
+                depleted = self.detect_resource_depletion_popup(force_ocr=True)
+                if depleted is not None:
+                    kind, popup_text = depleted
+                    self.dismiss_resource_depletion_popup()
+                    raise ResourceDepletedError(
+                        kind=kind,
+                        reason=popup_text or f'{self.climb_type}_{kind.value}_popup',
+                        popup_text=popup_text,
+                        climb_type=self.climb_type,
+                    )
                 logger.warning(f'Climb {self.climb_type} cannot enter, maybe already end, try next')
                 return
             if (self.appear_then_click(self.I_UI_CONFIRM_SAMLL, interval=1) or

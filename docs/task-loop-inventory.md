@@ -1,7 +1,7 @@
 | Task | while 数 | 无显式终止候选 | 候选位置 |
 |---|---:|---:|---|
 | AbyssShadows | 15 | 11 | `check_current_area:267`, `change_area:284`, `goto_abyss_shadows:318`, `select_boss:343`, `find_enemy:373`, `click_emeny_area:452`, `click_emeny_area:497`, `run_general_battle_back:519`, `run_general_battle_back:553`, `click_emeny_area:462`, `click_emeny_area:478` |
-| ActivityShikigami | 9 | 9 | `_run_pass:194`, `_run_pass:220`, `_run_pass:237`, `_run_pass:262`, `_run_ap:284`, `_run_ap:305`, `_run_boss:328`, `start_battle:352`, `run:161` |
+| ActivityShikigami | 9 | 9 | `_run_pass:263`, `_run_pass:289`, `_run_pass:306`, `_run_pass:335`, `_run_ap:357`, `_run_ap:382`, `_run_boss:405`, `start_battle:436`, `run:211` |
 | AreaBoss | 12 | 11 | `go_back:100`, `boss:111`, `boss:131`, `start_fight:227`, `switch_to_level_60:286`, `switch_difficulty:314`, `switch_to_floor_1:329`, `switch_to_floor_10:345`, `switch_to_collect:519`, `switch_to_famous:528`, `switch_to_reward:538` |
 | AutoCheckinBigGod | 2 | 2 | `_read:526`, `_read_until_done:577` |
 | BondlingFairyland | 35 | 20 | `check_load:50`, `catch_battle_wait:71`, `catch_battle_wait:108`, `ensure_enter:133`, `exit_room:174`, `click_fire:188`, `detect_select:312`, `invite_friend:330`, `invite_friend:428`, `check_and_invite:478`, `invite_friend:399`, `invite_friend:405`, `invite_friend:374`, `check_and_invite:471`, `switch_ball:277`, `run_stone:352`, `goto_ball_area:538`, `enter_shikigami_records:593`, `lock_team:607`, `exit_team:710` |
