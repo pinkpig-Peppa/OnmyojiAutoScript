@@ -26,6 +26,8 @@ from module.atom.click import RuleClick
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
     medal_grid: ImageGrid = None
+    DEFAULT_MEDAL_ORDER = (5, 4, 3, 2, 1, 0)
+    DEFAULT_FAIL_COOLDOWN_SECONDS = 600.0
 
     def run(self):
         # 勋章网格必须在使用前初始化，否则 medal_fire 中 find_anyone 会因 None 抛 AttributeError
@@ -167,6 +169,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         page_retreated = False
         page_retreat_target = 4 if con.raid_config.exit_four else 0
         attacked_slots: set[int] = set()
+        self.clear_failed_slots()
         demote_cycles = 0
         max_demote_cycles = 6
         # 更改循环顺序
@@ -177,6 +180,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 logger.info("Pop-up detected: Refresh Confirmation. Clicking Confirm.")
                 self.appear_then_click(self.I_UI_CONFIRM, interval=1.5)
                 attacked_slots.clear()
+                self.clear_failed_slots()
                 page_inspected = False
                 page_retreated = False
                 continue
@@ -190,11 +194,12 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             # ----------------------------------------开始进攻
             medal, index = self.find_one(False)
             if not medal and not index:
-                # 已经没有可以挑战的了，只能刷新
-                if con.raid_config.when_attack_fail == WhenAttackFail.CONTINUE:
+                # 已经没有可以挑战的了，只能刷新（CONTINUE 与 REFRESH 均尝试刷新以摆脱全败死局）
+                if con.raid_config.when_attack_fail in (WhenAttackFail.CONTINUE, WhenAttackFail.REFRESH):
                     logger.info('No one can attack and then refresh')
                     if self.check_refresh():
                         attacked_slots.clear()
+                        self.clear_failed_slots()
                         page_inspected = False
                         page_retreated = False
                         continue
@@ -215,6 +220,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             if index in attacked_slots or len(attacked_slots) >= 9:
                 logger.info('Detected new RealmRaid page after full clear')
                 attacked_slots.clear()
+                self.clear_failed_slots()
                 page_inspected = False
                 page_retreated = False
 
@@ -238,6 +244,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                         if demote_status == 'refreshed':
                             demote_cycles += 1
                             attacked_slots.clear()
+                            self.clear_failed_slots()
                             page_inspected = False
                             page_retreated = False
                             time.sleep(1.0)
@@ -267,11 +274,15 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 con.general_battle_config.lock_team_enable = lock_before
             if last_battle:
                 attacked_slots.add(index)
+            else:
+                self.record_failed_slot(index)
+                logger.info(f'RealmRaid slot {index} failed; recorded in page-local skip mask')
             # 检查是否每三次领一个奖励
             if self.reward_detect_click(False):
                 logger.info('Rewards of three wins')
                 if len(attacked_slots) >= 9:
                     attacked_slots.clear()
+                    self.clear_failed_slots()
                     page_inspected = False
                     page_retreated = False
                 continue
@@ -280,6 +291,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 logger.info('Three refresh')
                 if self.check_refresh():
                     attacked_slots.clear()
+                    self.clear_failed_slots()
                     page_inspected = False
                     page_retreated = False
                     continue
@@ -291,6 +303,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
                 logger.info('Battle lost and then refresh')
                 if self.check_refresh():
                     attacked_slots.clear()
+                    self.clear_failed_slots()
                     page_inspected = False
                     page_retreated = False
                     continue
@@ -391,10 +404,26 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             return False
         return True
 
+    @staticmethod
+    def parse_medal_order(order_attack: str | None) -> list[int]:
+        """解析勋章进攻优先级字符串（支持全角符号与去重，空串时兜底 5..0）。"""
+        if not order_attack:
+            return list(ScriptTask.DEFAULT_MEDAL_ORDER)
+        normalized = str(order_attack).replace('＞', '>').replace('，', ',')
+        tokens = re.split(r'[>,\s]+', normalized.strip())
+        order: list[int] = []
+        seen: set[int] = set()
+        for tok in tokens:
+            if tok.isdigit():
+                val = int(tok)
+                if 0 <= val <= 5 and val not in seen:
+                    seen.add(val)
+                    order.append(val)
+        return order if order else list(ScriptTask.DEFAULT_MEDAL_ORDER)
+
     @cached_property
     def order_medal(self) -> ImageGrid:
         order_attack = self.config.realm_raid.raid_config.order_attack
-        support_number = [0, 1, 2, 3, 4, 5]
         match = {
             0: self.I_MEDAL_0,
             1: self.I_MEDAL_1,
@@ -403,14 +432,8 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
             4: self.I_MEDAL_4,
             5: self.I_MEDAL_5,
         }
-        order = order_attack.replace(' ', '').replace('\n', '')
-        order = re.split(r'>', order)
-        order = [int(i) for i in order if i.isdigit()]
-        order = [i for i in order if i in support_number]
-
-        images = []
-        for i in order:
-            images.append(match[i])
+        order = self.parse_medal_order(order_attack)
+        images = [match[i] for i in order]
         return ImageGrid(images)
 
     @cached_property
@@ -418,39 +441,130 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
         return [self.C_PARTITION_1, self.C_PARTITION_2, self.C_PARTITION_3, self.C_PARTITION_4, self.C_PARTITION_5,
                 self.C_PARTITION_6, self.C_PARTITION_7, self.C_PARTITION_8, self.C_PARTITION_9]
 
-    def find_one(self, screenshot: bool=True) -> tuple:
+    def _failed_slots_map(self) -> dict[int, float]:
+        slots = getattr(self, '_failed_slots', None)
+        if slots is None:
+            slots = {}
+            self._failed_slots = slots
+        return slots
+
+    def record_failed_slot(self, slot: int, cooldown: float | None = None, now: float | None = None) -> None:
+        """记录当前页战败格子（1..9）及其冷却截止时间戳，避免同页重复撞同一目标。"""
+        if not (1 <= int(slot) <= len(self.partition)):
+            return
+        ts = time.monotonic() if now is None else float(now)
+        ttl = self.DEFAULT_FAIL_COOLDOWN_SECONDS if cooldown is None else max(0.0, float(cooldown))
+        self._failed_slots_map()[int(slot)] = ts + ttl
+
+    def get_active_failed_slots(self, now: float | None = None) -> set[int]:
+        """返回仍在冷却窗口内的页面内失败格子集合，并自动清理过期条目。"""
+        ts = time.monotonic() if now is None else float(now)
+        slots = self._failed_slots_map()
+        expired = [slot for slot, exp in slots.items() if exp <= ts]
+        for slot in expired:
+            slots.pop(slot, None)
+        return set(slots.keys())
+
+    def clear_failed_slots(self) -> None:
+        """翻页或刷新后清空页面内失败黑名单。"""
+        self._failed_slots_map().clear()
+
+    def _detect_visual_failed_slots(self) -> set[int]:
+        """扫描 9 宫格中的旧版/最近一次战败标记，不限于 WhenAttackFail.CONTINUE 模式。"""
+        detected: set[int] = set()
+        templates = (self.false_image, self.false_image_recent)
+        for i, roi in enumerate(self.false_roi):
+            for tpl in templates:
+                tpl.roi_back = roi
+                if self.appear(tpl):
+                    detected.add(i + 1)
+                    break
+        return detected
+
+    def _mask_slots_on_image(self, image, slots: set[int]):
+        """在图像副本上遮罩指定格子的勋章区域，避免原地修改 self.device.image。"""
+        if not slots or image is None or not hasattr(image, 'shape') or not hasattr(image, 'copy'):
+            return image
+        masked = image.copy()
+        img_h, img_w = masked.shape[:2]
+        for slot in slots:
+            if not (1 <= slot <= len(self.partition)):
+                continue
+            x, y, w, h = self.partition[slot - 1].roi_back
+            # 左扩 32px 覆盖 I_MEDAL_0 偏移且不侵入相邻列（列间距 ~97px）；上下仅扩 2px 避免越行
+            x1 = max(0, int(x) - 32)
+            y1 = max(0, int(y) - 2)
+            x2 = min(img_w, int(x + w) + 8)
+            y2 = min(img_h, int(y + h) + 2)
+            masked[y1:y2, x1:x2, ...] = 0
+        return masked
+
+    def _resolve_partition_slot(self, center: tuple[int, int]) -> int | None:
+        for i, click in enumerate(self.partition):
+            x1 = click.roi_front[0]
+            x2 = click.roi_front[0] + click.roi_front[2]
+            y1 = click.roi_front[1]
+            y2 = click.roi_front[1] + click.roi_front[3]
+            if x1 <= center[0] <= x2 and y1 <= center[1] <= y2:
+                return i + 1
+        return None
+
+    def find_one(
+        self,
+        screenshot: bool = True,
+        excluded_slots: set[int] | None = None,
+        now: float | None = None,
+    ) -> tuple:
         """
-        找到一个可以打的，并且检查一下是不是这一个的是第几个的
+        按勋章优先级找到一个可进攻且未战败/未拉黑的目标，并返回 (RuleImage, 位置 1..9)。
         我们约定次序是：从左到右 上到下
         1 2 3
-        4 5 9
+        4 5 6
         7 8 9
-        :return: 返回的第一个参数是一个RuleImage, 第二个参数是位置信息
-        如果没有找到，返回None, None
+        如果没有找到，返回 None, None
         """
         if screenshot:
             self.screenshot()
-        image = self.device.image
-        # https://github.com/runhey/OnmyojiAutoScript/issues/71
-        # 如果开始失败后继挑战剩下的
-        if self.config.realm_raid.raid_config.when_attack_fail == WhenAttackFail.CONTINUE:
-            for i, roi in enumerate(self.false_roi):
-                self.false_image.roi_back = roi
-                if not self.appear(self.false_image):
+        raw_image = self.device.image
+
+        skip_slots = self.get_active_failed_slots(now=now)
+        if excluded_slots:
+            skip_slots.update(int(s) for s in excluded_slots if 1 <= int(s) <= len(self.partition))
+
+        visual_failed = self._detect_visual_failed_slots()
+        for slot in sorted(visual_failed):
+            if slot not in skip_slots:
+                logger.info(f'Position {slot} is visually marked as failed, masking')
+                self.record_failed_slot(slot, now=now)
+        skip_slots.update(visual_failed)
+
+        if len(skip_slots) >= len(self.partition):
+            logger.info('All 9 RealmRaid slots are masked/blacklisted on current page')
+            return None, None
+
+        work_image = self._mask_slots_on_image(raw_image, skip_slots) if skip_slots else raw_image
+
+        medal_images = getattr(self.order_medal, 'images', None)
+        if isinstance(medal_images, (list, tuple)):
+            for target in medal_images:
+                if not target.match(work_image):
                     continue
-                logger.info(f'Position {i+1} is a failed')
-                x, y, w, h = self.partition[i].roi_back
-                image[y:y+h, x:x+w, ...] = 0
-        # -----------------------------------------------------
-        target = self.order_medal.find_anyone(image)
+                slot = self._resolve_partition_slot(target.front_center())
+                if slot is None:
+                    continue
+                if slot in skip_slots:
+                    logger.info(f'Skip blacklisted RealmRaid slot {slot} for medal [{target}]')
+                    continue
+                logger.info(f'Find one medal [{target}], order is {slot}')
+                return target, slot
+            return None, None
+
+        target = self.order_medal.find_anyone(work_image)
         if target:
-            center = target.front_center()
-            for i, click in enumerate(self.partition):
-                x1, x2, y1, y2 = click.roi_front[0], click.roi_front[0] + click.roi_front[2], \
-                                 click.roi_front[1], click.roi_front[1] + click.roi_front[3]
-                if x1 < center[0] < x2 and y1 < center[1] < y2:
-                    logger.info(f'Find one medal [{target}], order is {i + 1}')
-                    return target, i + 1
+            slot = self._resolve_partition_slot(target.front_center())
+            if slot is not None and slot not in skip_slots:
+                logger.info(f'Find one medal [{target}], order is {slot}')
+                return target, slot
 
         return None, None
 
@@ -776,11 +890,19 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RealmRaidAssets):
 
     @cached_property
     def false_image(self):
-        return RuleImage(roi_front=(0 ,0, 63, 32),
+        return RuleImage(roi_front=(0, 0, 63, 32),
                          roi_back=(0, 0, 100, 100),
                          threshold=0.8,
                          method="Template matching",
                          file="./tasks/RyouToppa/dev/loser_sign_1.png")
+
+    @cached_property
+    def false_image_recent(self):
+        return RuleImage(roi_front=(0, 0, 63, 32),
+                         roi_back=(0, 0, 100, 100),
+                         threshold=0.8,
+                         method="Template matching",
+                         file="./tasks/RyouToppa/dev/loser_sign_2.png")
 
     @battle_wait_strategy()
     def battle_wait(self, *args, **kwargs):

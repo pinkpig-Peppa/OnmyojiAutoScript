@@ -11,6 +11,11 @@ from oashya.labels import CLASSINDEX as CI
 
 # get buff status
 from tasks.Hyakkiyakou.slave.hya_slave import HyaBuff
+from tasks.Hyakkiyakou.agent.strategy import (
+    BuffSnapshot,
+    compute_throw_cadence_penalty,
+    evaluate_throw_decision,
+)
 
 
 class Focus:
@@ -26,6 +31,8 @@ class Focus:
         # -----------------------
         self._omega: float = 0.
         self._omega_buff: float = 0.
+        self._buff_wh: tuple[float, float] = (80.0, 80.0)
+        self._last_decision = None
 
     def __eq__(self, o):
         return self._id == o._id or o._class == self._class
@@ -41,7 +48,9 @@ xywh: ({self._cx}, {self._cy}, {self._w}, {self._h})
 velocity: {self._v}"""
 
     def omega(self, z):
-        __omega = z[self._cy, self._cx]
+        cy = max(0, min(int(self._cy), z.shape[0] - 1))
+        cx = max(0, min(int(self._cx), z.shape[1] - 1))
+        __omega = z[cy, cx]
         self._omega = __omega
         return __omega
 
@@ -70,32 +79,61 @@ velocity: {self._v}"""
         self._h = focus._h
         self._v = focus._v
 
-    def decision(self, tracks, strategy, state, freeze: bool = False) -> list:
+    def decision(
+        self,
+        tracks,
+        strategy,
+        state,
+        freeze: bool = False,
+        *,
+        last_click: tuple[int, int] | None = None,
+        rng=None,
+    ) -> list:
+        buff_states = state[4:] if len(state) > 4 else []  # state[4:] = buff_0 ~ buff_3，对应 HyaBuff
+        buffs = BuffSnapshot.from_states(buff_states, freeze_banner=freeze)
+        buff_omega, buff_cx, buff_cy, buff_v, buff_class = self.omega_buff(
+            tracks, strategy.get('invite_friend', False), buffs.has_prob_up
+        )
+        self._omega_buff = buff_omega
 
-        buff_states = state[4:] if len(state) > 4 else []  # get buff status：state[4:] = buff_0 ~ buff_3，对应 HyaBuff
-        has_prob_up = any(b == HyaBuff.BUFF_STATE6 for b in buff_states) # 是否存在“概率UP”buff（HyaBuff.BUFF_STATE6）
-        buff_omega, buff_cx, buff_cy, buff_v, buff_class = self.omega_buff(tracks, strategy['invite_friend'], has_prob_up)
         if self._omega > buff_omega:
             buffed = False
-            target_x = self._cx + self._v * 100 - (self._w // 2)
-            target_y = self._cy - 40
-            target_class = self._class # new : for class
+            cx, cy, vx = self._cx, self._cy, self._v
+            width, height = self._w, self._h
+            target_class = self._class
         else:
             buffed = True
-            target_x = buff_cx + buff_v * 100
-            target_y = buff_cy - 40  # top left corner
-            target_class = buff_class # new : for class
+            cx, cy, vx = buff_cx, buff_cy, buff_v
+            width, height = self._buff_wh
+            target_class = buff_class
 
-        # ========= 新增：利用和 gamma() 一样的区间判断当前“打的对象”是不是 SSR/SP =========
-        is_rare_ssr_sp = False
-        if CI.MIN_SSR <= target_class <= CI.MAX_SSR and self._omega > buff_omega:
-            is_rare_ssr_sp = True
-        elif CI.MIN_SP <= target_class <= CI.MAX_SP and self._omega > buff_omega:
-            is_rare_ssr_sp = True
-        _r = self.r(vector=state, omega=self._omega, omega_buff=self._omega_buff, is_rare_ssr_sp=is_rare_ssr_sp, freeze=freeze, is_buff=buffed)
-        throw = True if _r > 0 else False
+        priorities = strategy.get('priorities', ()) or ()
+        is_priority = (not buffed) and (target_class in priorities)
+        is_rare_ssr_sp = (not buffed) and (
+            (CI.MIN_SSR <= target_class <= CI.MAX_SSR)
+            or (CI.MIN_SP <= target_class <= CI.MAX_SP)
+        )
+
+        decision = evaluate_throw_decision(
+            cx=cx,
+            cy=cy,
+            vx=vx,
+            width=width,
+            height=height,
+            omega=self._omega,
+            omega_buff=self._omega_buff,
+            vector=state,
+            is_priority=is_priority,
+            is_rare_ssr_sp=is_rare_ssr_sp,
+            is_buff=buffed,
+            auto_bean=bool(strategy.get('auto_bean', False)),
+            freeze_banner=freeze,
+            last_click=last_click,
+            rng=rng,
+        )
+        self._last_decision = decision
         # x, y, throw, number
-        return [target_x, target_y, throw, 10]
+        return [decision.x, decision.y, decision.throw, decision.bean]
 
     def omega_buff(self, tracks, invite_friend: bool, has_prob_up: bool) -> float:
         max_omega = 0.
@@ -103,6 +141,8 @@ velocity: {self._v}"""
         max_cy = 0
         max_v = 0
         max_class = 0
+        max_w = 80.0
+        max_h = 80.0
 
         focus_is_ssr_sp = (CI.MIN_SSR <= self._class <= CI.MAX_SSR or CI.MIN_SP <= self._class <= CI.MAX_SP)
 
@@ -122,33 +162,26 @@ velocity: {self._v}"""
                 max_cy = _cy
                 max_v = _v
                 max_class = _class
+                max_w = _w
+                max_h = _h
+        self._buff_wh = (max_w, max_h)
         return max_omega, max_cx, max_cy, max_v, max_class
-            
+
     @classmethod
     def r(cls, vector: list, omega: float, omega_buff: float, is_rare_ssr_sp: bool, freeze: bool = False, is_buff: bool = False) -> float:
+        buff_states = vector[4:] if len(vector) > 4 else []
+        buffs = BuffSnapshot.from_states(buff_states, freeze_banner=freeze)
         _omega = max(omega, omega_buff)
-        tau = - 140 / (max(101, vector[0]) - 100) # 时间冷却项：避免过密投豆
-        upsilon = (vector[1] / 250 - vector[2] / 35) # 豆子数量 vs 进度：豆多进度低 -> 倾向多砸；豆少进度高 -> 惩罚多砸
+        tau = compute_throw_cadence_penalty(vector[0], buffs)
+        upsilon = (vector[1] / 250 - vector[2] / 35)
         upsilon = 100 * (upsilon**2 if upsilon > 0 else - upsilon**2)
         result = _omega + tau + upsilon - 0.6
-        # print(f"total: {result:.4f} | {_omega:.4f} | {tau:.4f} | {upsilon:.4f}")
-       
-        buff_states = vector[4:] if len(vector) > 4 else []  # get buff status：vector[4:] = buff_0 ~ buff_3，对应 HyaBuff
-        has_prob_up = any(b == HyaBuff.BUFF_STATE6 for b in buff_states) # 是否存在“概率UP”buff（HyaBuff.BUFF_STATE6）
 
-        # punishment：
-        #    no throwing when ssr/sp with no enhanced probability
-        if is_rare_ssr_sp and not has_prob_up:
-            result = -999.0 # stop throwing nonsense
-        
-        # punishment:
-        #   only throw ssr/sp with enhanced probability or buff when freezed
-        if freeze:
-            # if not (is_rare_ssr_sp and has_prob_up):
-            #     result = -999.0 # stop throwing nonsense
-            # if is_buff:
-            #     result = 5.0
+        if is_rare_ssr_sp and not buffs.has_prob_up:
             result = -999.0
-            
+
+        if freeze and not is_buff:
+            result = -999.0
+
         return result
 

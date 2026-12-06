@@ -17,6 +17,7 @@ from tasks.DemonEncounter.config import BossType, DemonEncounter, convert_to_gen
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_town, page_demon_encounter_realworld, page_shikigami_records
 from tasks.DemonEncounter.assets import DemonEncounterAssets
+from tasks.Component.GeneralBattle.adaptive_throttle import AdaptiveScreenshotThrottle
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.DemonEncounter.data.answer import Answer
@@ -36,6 +37,9 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     conf: DemonEncounter = None
     # 逢魔 boss 集结/等待窗口最长 480 秒，给任务流守卫留足预算。
     flow_limit_seconds = 540
+
+    def _create_boss_throttle(self, name: str = 'DemonEncounter') -> AdaptiveScreenshotThrottle:
+        return AdaptiveScreenshotThrottle(self.device, name=name)
 
     def run(self):
         self.conf = self.config.demon_encounter
@@ -225,40 +229,46 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         # 延长时间并在战斗结束后恢复成原来的计时器（不硬编码超时值）
         origin_stuck_timer_long = self.device.stuck_timer_long
         self.device.stuck_timer_long = Timer(480, count=480).start()
+        throttle = self._create_boss_throttle('DemonEncounter.boss')
         preset_switched = False
-        while True:
-            self.screenshot()
-            if self.appear(self.I_BOSS_DONE_CHECK):
-                break
-            if self.appear(self.I_BOSS_GATHER):
-                self.device.stuck_record_clear()
-                self.device.stuck_record_add('BATTLE_STATUS_S')
-                logger.info('Boss Gathering...')
-                sleep(2)
-                continue
-            if self.appear(self.I_BOSS_WAIT):
-                logger.info('Boss battle failed, waiting for 2 seconds...')
-                sleep(2)
-                continue
-            if self.appear(self.I_PREPARE_HIGHLIGHT):
-                if preset_switched:
-                    self.run_general_battle()
+        try:
+            while True:
+                self.screenshot()
+                if self.appear(self.I_BOSS_DONE_CHECK):
+                    throttle.enter_normal(refresh_stuck=True, reason='boss_done')
+                    break
+                if self.appear(self.I_BOSS_GATHER):
+                    interval = throttle.tick_gathering(respawn_wait=False, keep_long_battle=True)
+                    logger.info(f'Boss Gathering... (throttle={interval:.1f}s)')
                     continue
-                preset_switched = True
-                # 逢魔其他战斗会影响current_count导致大于0
-                self.current_count = 0
-                if self.best_demon_enable:
-                    general_battle_config = convert_to_general_battle_config(self.boss_type,
-                                                                             best_demon_battle_conf=self.conf.best_demon_battle_config)
-                else:
-                    general_battle_config = convert_to_general_battle_config(self.boss_type,
-                                                                             demon_battle_conf=self.conf.demon_battle_config)
-                self.run_general_battle(config=general_battle_config)
-                continue
-            logger.info('Unknown scene Or Boss fight failed.waiting for Prepare_Button appear...')
-            self.wait_until_appear(self.I_PREPARE_HIGHLIGHT, wait_time=2)
-
-        self.device.stuck_timer_long = origin_stuck_timer_long
+                if self.appear(self.I_BOSS_WAIT):
+                    interval = throttle.tick_gathering(respawn_wait=True, keep_long_battle=True)
+                    logger.info(f'Boss battle failed, waiting... (throttle={interval:.1f}s)')
+                    continue
+                if self.appear(self.I_PREPARE_HIGHLIGHT) or self.is_in_real_battle(False):
+                    # 进战后立即恢复常规帧率并刷新 stuck_timer，避免集结节流拖慢准备/切预设/绿标
+                    throttle.enter_normal(refresh_stuck=True, reason='enter_boss_battle', force=True)
+                    if preset_switched:
+                        self.run_general_battle()
+                        continue
+                    preset_switched = True
+                    # 逢魔其他战斗会影响current_count导致大于0
+                    self.current_count = 0
+                    if self.best_demon_enable:
+                        general_battle_config = convert_to_general_battle_config(self.boss_type,
+                                                                                 best_demon_battle_conf=self.conf.best_demon_battle_config)
+                    else:
+                        general_battle_config = convert_to_general_battle_config(self.boss_type,
+                                                                                 demon_battle_conf=self.conf.demon_battle_config)
+                    self.run_general_battle(config=general_battle_config)
+                    continue
+                if throttle.is_throttled:
+                    throttle.enter_normal(refresh_stuck=True, reason='scene_transition')
+                logger.info('Unknown scene Or Boss fight failed.waiting for Prepare_Button appear...')
+                self.wait_until_appear(self.I_PREPARE_HIGHLIGHT, wait_time=2)
+        finally:
+            throttle.restore()
+            self.device.stuck_timer_long = origin_stuck_timer_long
 
         # 等待回到挑战boss主界面
         self.wait_until_appear(self.I_BOSS_GATHER)
@@ -560,39 +570,49 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             return True
 
     def battle_wait(self, random_click_swipt_enable: bool) -> bool:
-        # 重写
-        self.device.stuck_record_add('BATTLE_STATUS_S')
+        # 重写：进战保持常规帧率并刷新 stuck_timer，持续首领战阶段自适应节流，结算瞬间恢复常规帧率
+        throttle = self._create_boss_throttle('DemonEncounter.battle')
+        throttle.enter_normal(refresh_stuck=True, keep_long_battle=True, reason='battle_start', force=True)
         self.device.click_record_clear()
-        # 战斗过程 随机点击和滑动 防封
         logger.info("Start battle process")
         check_timer = None
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_DE_WIN):
-                logger.info('Appear [demon encounter] win button')
-                self.ui_click_until_disappear(self.I_DE_WIN)
-                check_timer = Timer(3)
-                check_timer.start()
-                continue
-            if self.appear_then_click(self.I_WIN, interval=1):
-                logger.info('Appear win button')
-                check_timer = Timer(3)
-                check_timer.start()
-                continue
-            if self.appear(self.I_REWARD):
-                logger.info('Win battle')
-                self.ui_click_until_disappear(self.I_REWARD)
-                return True
+        try:
+            while 1:
+                self.screenshot()
+                if self.appear(self.I_DE_WIN):
+                    throttle.enter_normal(refresh_stuck=True, reason='de_win')
+                    logger.info('Appear [demon encounter] win button')
+                    self.ui_click_until_disappear(self.I_DE_WIN)
+                    check_timer = Timer(3)
+                    check_timer.start()
+                    continue
+                if self.appear(self.I_WIN):
+                    throttle.enter_normal(refresh_stuck=True, reason='win')
+                    if self.appear_then_click(self.I_WIN, interval=1):
+                        logger.info('Appear win button')
+                        check_timer = Timer(3)
+                        check_timer.start()
+                    continue
+                if self.appear(self.I_REWARD):
+                    throttle.enter_normal(refresh_stuck=True, reason='reward')
+                    logger.info('Win battle')
+                    self.ui_click_until_disappear(self.I_REWARD)
+                    return True
 
-            # 失败的
-            if self.appear(self.I_FALSE):
-                logger.warning('False battle')
-                self.ui_click_until_disappear(self.I_FALSE)
-                return False
-            # 时间到
-            if check_timer and check_timer.reached():
-                logger.warning('Obtain battle timeout')
-                return True
+                # 失败的
+                if self.appear(self.I_FALSE):
+                    throttle.enter_normal(refresh_stuck=True, reason='false')
+                    logger.warning('False battle')
+                    self.ui_click_until_disappear(self.I_FALSE)
+                    return False
+                # 时间到
+                if check_timer and check_timer.reached():
+                    logger.warning('Obtain battle timeout')
+                    return True
+                if check_timer is None:
+                    throttle.tick_combat()
+        finally:
+            throttle.restore()
 
     @property
     def boss_type(self) -> str:

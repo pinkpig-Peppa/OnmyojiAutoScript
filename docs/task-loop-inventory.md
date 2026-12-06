@@ -1,15 +1,15 @@
 | Task | while 数 | 无显式终止候选 | 候选位置 |
 |---|---:|---:|---|
 | AbyssShadows | 15 | 11 | `check_current_area:267`, `change_area:284`, `goto_abyss_shadows:318`, `select_boss:343`, `find_enemy:373`, `click_emeny_area:452`, `click_emeny_area:497`, `run_general_battle_back:519`, `run_general_battle_back:553`, `click_emeny_area:462`, `click_emeny_area:478` |
-| ActivityShikigami | 9 | 9 | `_run_pass:194`, `_run_pass:220`, `_run_pass:237`, `_run_pass:262`, `_run_ap:284`, `_run_ap:305`, `_run_boss:328`, `start_battle:352`, `run:161` |
-| AreaBoss | 12 | 11 | `go_back:96`, `boss:107`, `boss:127`, `start_fight:189`, `switch_to_level_60:238`, `switch_difficulty:266`, `switch_to_floor_1:281`, `switch_to_floor_10:297`, `switch_to_collect:471`, `switch_to_famous:480`, `switch_to_reward:490` |
+| ActivityShikigami | 9 | 9 | `_run_pass:263`, `_run_pass:289`, `_run_pass:306`, `_run_pass:335`, `_run_ap:357`, `_run_ap:382`, `_run_boss:405`, `start_battle:436`, `run:211` |
+| AreaBoss | 12 | 11 | `go_back:100`, `boss:111`, `boss:131`, `start_fight:227`, `switch_to_level_60:286`, `switch_difficulty:314`, `switch_to_floor_1:329`, `switch_to_floor_10:345`, `switch_to_collect:519`, `switch_to_famous:528`, `switch_to_reward:538` |
 | AutoCheckinBigGod | 2 | 2 | `_read:526`, `_read_until_done:577` |
 | BondlingFairyland | 35 | 20 | `check_load:50`, `catch_battle_wait:71`, `catch_battle_wait:108`, `ensure_enter:133`, `exit_room:174`, `click_fire:188`, `detect_select:312`, `invite_friend:330`, `invite_friend:428`, `check_and_invite:478`, `invite_friend:399`, `invite_friend:405`, `invite_friend:374`, `check_and_invite:471`, `switch_ball:277`, `run_stone:352`, `goto_ball_area:538`, `enter_shikigami_records:593`, `lock_team:607`, `exit_team:710` |
 | BudokaiTournament | 6 | 4 | `start_battle:120`, `battle_wait_daily_training:153`, `battle_wait_cultivation_drills:183`, `_run_daily_training:273` |
 | CollectiveMissions | 10 | 7 | `run:83`, `_donate:200`, `_donate:267`, `select_mission:288`, `_soul:326`, `_feed:373`, `_feed:382` |
 | DailyTrifles | 11 | 0 | — |
 | Delegation | 5 | 0 | — |
-| DemonEncounter | 18 | 11 | `execute_boss:229`, `execute_lantern:287`, `_box:394`, `_box:400`, `_mail:444`, `_battle:484`, `_realm:507`, `_boss:526`, `_mail:456`, `_battle:492`, `_mail:460` |
+| DemonEncounter | 18 | 11 | `execute_lantern:297`, `_box:404`, `_box:410`, `_mail:454`, `_battle:494`, `_realm:517`, `_boss:536`, `execute_boss:235`, `_mail:466`, `_battle:502`, `_mail:470` |
 | DemonRetreat | 4 | 4 | `run:72`, `goto_demon_retreat:110`, `battle_wait:237`, `run_demon_battle:199` |
 | Dokan | 22 | 15 | `dokan_choose_attack_priority:468`, `goto_main:534`, `enter_dokan:580`, `find_dokan:723`, `creat_dokan:761`, `quit_battle:895`, `click_until_smt_disappear:1004`, `goto_dokan_scene:556`, `find_all_element:795`, `find_challengeable:654`, `find_challengeable:715`, `detect_safe_area:64`, `detect_safe_area:66`, `detect_safe_area:69`, `detect_safe_area:71` |
 | Duel | 6 | 3 | `run:44`, `enter_battle:116`, `duel_exit_battle:207` |
@@ -17,7 +17,7 @@
 | EternitySea | 11 | 6 | `run_leader:68`, `run_member:211`, `_enter_eternity_sea:283`, `run_alone:249`, `check_lock:315`, `check_lock:322` |
 | EvoZone | 10 | 6 | `evozone_enter:87`, `run_leader:139`, `run_alone:319`, `check_lock:112`, `check_lock:119`, `run_alone:309` |
 | ExperienceYoukai | 3 | 2 | `run:46`, `battle_wait:88` |
-| Exploration | 21 | 17 | `:519`, `open_expect_level:150`, `enter_settings_and_do_operations:207`, `add_shiki:250`, `add_shiki:261`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
+| Exploration | 22 | 17 | `:891`, `open_expect_level:164`, `enter_settings_and_do_operations:221`, `add_shiki:264`, `add_shiki:275`, `run_solo:127`, `run_leader:202`, `invite_friend:375`, `invite_friend:503`, `run:523`, `invite_friend:437`, `invite_friend:462`, `invite_friend:468`, `invite_friend:474`, `invite_friend:480`, `run_leader:231`, `run_leader:256` |
 | FallenSun | 10 | 7 | `fallen_sun_enter:66`, `run_leader:114`, `run_member:231`, `run_alone:286`, `check_lock:91`, `check_lock:98`, `run_alone:276` |
 | FindJade | 0 | 0 | — |
 | FloatParade | 2 | 0 | — |
@@ -29,7 +29,7 @@
 | GuildBanquet | 1 | 0 | — |
 | HeroTest | 6 | 5 | `enter_battle:69`, `battle_wait:100`, `hero2_skill_wait:176`, `switch_hero:207`, `hero1_skill_wait:126` |
 | Hunt | 3 | 3 | `kirin:105`, `netherworld:126`, `battle_wait:167` |
-| Hyakkiyakou | 23 | 17 | `show_track:56`, `save_one:40`, `save_one:53`, `one:254`, `one:271`, `invite_friend:234`, `exp_enter:177`, `exp_exit:188`, `open_expect_level:329`, `open_expect_level:348`, `open_expect_level:355`, `record_one:81`, `record_one:113`, `back_one:131`, `back_one:139`, `back_one:147`, `parse_one:73` |
+| Hyakkiyakou | 23 | 17 | `show_track:56`, `save_one:40`, `save_one:53`, `one:255`, `one:273`, `invite_friend:234`, `exp_enter:177`, `exp_exit:188`, `open_expect_level:329`, `open_expect_level:348`, `open_expect_level:355`, `record_one:81`, `record_one:113`, `back_one:131`, `back_one:139`, `back_one:147`, `parse_one:73` |
 | KekkaiActivation | 11 | 10 | `run:47`, `run_activation:110`, `goto_cards:169`, `check_card_effect:203`, `screening_card:242`, `screening_card:253`, `screening_card:262`, `check_max_lv:396`, `run_activation:142`, `screening_card:269` |
 | KekkaiUtilize | 17 | 11 | `check_max_lv:131`, `goto_realm:197`, `realm_goto_grown:333`, `grown_goto_utilize:353`, `switch_friend_list:377`, `_select_optimal_resource_card:524`, `back_guild:717`, `back_realm:736`, `_exit_to_realm:219`, `_check_ap_box:237`, `_check_exp_box:279` |
 | KittyShop | 4 | 4 | `run:29`, `_run:58`, `_run:82`, `_select_kitty:93` |
@@ -52,5 +52,5 @@
 | Tako | 3 | 2 | `battle_wait:107`, `battle_wait:112` |
 | TalismanPass | 2 | 0 | — |
 | TrueOrochi | 6 | 4 | `run_true_orochi_battle:108`, `run_true_orochi_battle:119`, `run_true_orochi_battle:132`, `run_true_orochi_battle:156` |
-| WantedQuests | 12 | 7 | `explore:37`, `explore:44`, `trace_one:227`, `execute_mission:309`, `challenge:361`, `all_cooperation_invite:482`, `cooperation_invite:528` |
+| WantedQuests | 12 | 7 | `explore:37`, `explore:44`, `trace_one:232`, `execute_mission:314`, `challenge:366`, `all_cooperation_invite:487`, `cooperation_invite:546` |
 | WeeklyTrifles | 14 | 10 | `click_share:51`, `_save_touch_fish:81`, `_share_collect:133`, `_share_collect:142`, `_share_collect:166`, `_share_area_boss:201`, `_share_secret:236`, `_broken_amulet:297`, `back_boss:182`, `exit_amulet:278` |

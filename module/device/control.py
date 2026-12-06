@@ -341,3 +341,57 @@ class Control(Minitouch, Adb, Scrcpy, Window):
                            f'falling back to ADB swipe may cause unexpected behaviour')
             self.swipe_adb(p1, p2, duration=ensure_time(swipe_duration * 2))
             # self.click(Button(area=(), color=(), button=area_offset(point_random, p2), name=name))
+
+    def drag_bezier(
+        self,
+        p1,
+        p2,
+        duration=(0.38, 0.58),
+        planned=None,
+        hold_before: float = 0.05,
+        settle_after: float = 0.08,
+        control_name: str = 'DRAG_BEZIER',
+        distance_check: bool = True,
+    ):
+        """Execute a humanized cubic-Bezier drag with pick-up dwell and tail settle."""
+        if self.handle_control_check(control_name) is False:
+            return False
+        p1, p2 = ensure_int(p1, p2)
+        if distance_check:
+            if p1[0] == p2[0]:
+                p1[0] += 1
+            if p1[1] == p2[1]:
+                p1[1] += 1
+            if np.linalg.norm(np.subtract(p1, p2)) < 10:
+                logger.info('Bezier drag distance < 10px, dropped')
+                return False
+
+        if planned:
+            path = [((int(pt[0]), int(pt[1])), max(0.005, float(dt))) for pt, dt in planned]
+        else:
+            from module.device.human_click import plan_bezier_swipe
+            path = plan_bezier_swipe(tuple(p1), tuple(p2), duration=ensure_time(duration))
+
+        if path:
+            first_pt, first_dt = path[0]
+            path[0] = (first_pt, first_dt + max(0.0, float(hold_before)))
+            last_pt, last_dt = path[-1]
+            path[-1] = (last_pt, last_dt + max(0.0, float(settle_after)))
+
+        total_duration = sum(dt for _, dt in path)
+        self._invalidate_image_batch_cache()
+        method = self.config.script.device.control_method
+        logger.info('Drag(bezier) %s -> %s (%.2fs, %d pts) @ %s' % (
+            point2str(*p1), point2str(*p2), total_duration, len(path), control_name,
+        ))
+        if method == 'minitouch':
+            self.swipe_minitouch(p1, p2, planned=path)
+        elif method == 'window_message':
+            self.swipe_window_message(p1, p2, planned=path)
+        elif method == 'uiautomator2':
+            self.swipe_uiautomator2(p1, p2, duration=max(0.2, total_duration))
+        elif method == 'scrcpy':
+            self.drag_scrcpy(p1, p2)
+        else:
+            self.swipe_adb(p1, p2, duration=max(0.35, total_duration))
+        return True

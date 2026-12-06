@@ -22,6 +22,10 @@ from tasks.Secret.script_task import ScriptTask as SecretScriptTask
 from tasks.WantedQuests.assets import WantedQuestsAssets
 from tasks.WantedQuests.config import CooperationType, CooperationSelectMask
 from tasks.WantedQuests.explore import WQExplore, ExploreWantedBoss
+from tasks.WantedQuests.invitation_guard import (
+    consume_pending_wanted_schedule,
+    invitation_event_generation,
+)
 
 
 def _read_location_info(rule: RuleOcr, image):
@@ -43,6 +47,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     unwanted_boss_name_list: list = []
 
     def run(self):
+        consume_pending_wanted_schedule(self)
         con = self.config.model.wanted_quests
         unwanted_boss_names = con.wanted_quests_config.unwanted_boss_names
         if unwanted_boss_names is not None and unwanted_boss_names != '':
@@ -514,6 +519,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         for i in range(2):
             self.wait_until_appear(self.I_WQ_INVITE_FRIEND_LIST_APPEAR, wait_time=4)
             self.screenshot()
+            gen_before = invitation_event_generation(self.device)
             in_col_1 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_1)
             in_col_2 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_2)
             find = in_col_2 or in_col_1
@@ -523,7 +529,19 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 if self.appear(self.I_WQ_INVITE_SELECTED):
                     logger.info("friend found and selected")
                     break
-                # TODO OCR识别到文字 但是没有选中 尝试重新选择  (选择好友时,弹出协作邀请导致选择好友失败)
+                # 选择好友时若恰好弹出协作邀请导致选择好友失败，弹窗处理后在当前页重试一次选择
+                if invitation_event_generation(self.device) != gen_before:
+                    logger.info("Invitation interrupted friend selection, retrying selection once")
+                    self.wait_until_appear(self.I_WQ_INVITE_FRIEND_LIST_APPEAR, wait_time=3)
+                    self.screenshot()
+                    retry_col_1 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_1)
+                    retry_col_2 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_2)
+                    if retry_col_1 or retry_col_2:
+                        self.wait_until_appear(self.I_WQ_INVITE_SELECTED, wait_time=2)
+                        self.screenshot()
+                        if self.appear(self.I_WQ_INVITE_SELECTED):
+                            logger.info("friend found and selected after invitation retry")
+                            break
             # 检测跨服好友按钮是否高亮
             while 1:
                 self.screenshot()

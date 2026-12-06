@@ -31,8 +31,82 @@ from tasks.GameUi.matcher import collect_rule_images
 from tasks.GameUi.page_definition import Page, Transition, sort_pages_by_priority
 from tasks.GameUi.registry import PageRegistry
 from tasks.GameUi.session import NavigatorSession
+from tasks.Pets.assets import PetsAssets
+from tasks.Restart.assets import RestartAssets
 from tasks.SixRealms.assets import SixRealmsAssets
 from tasks.base_task import BaseTask
+
+
+COURTYARD_SCROLL_OPEN = "open"
+COURTYARD_SCROLL_CLOSED = "closed"
+COURTYARD_SCROLL_UNKNOWN = "unknown"
+
+COURTYARD_CAMERA_CENTER = "center"
+COURTYARD_CAMERA_LEFT = "left"
+COURTYARD_CAMERA_RIGHT = "right"
+COURTYARD_CAMERA_UNKNOWN = "unknown"
+
+COURTYARD_PAN_LEFT = "left"
+COURTYARD_PAN_RIGHT = "right"
+
+
+def plan_courtyard_pan_sequence(
+    camera_side: str = COURTYARD_CAMERA_UNKNOWN,
+    *,
+    target_side: str | None = None,
+    max_swipes: int = 5,
+) -> list[str]:
+    """根据当前镜头偏置与目标方位，规划双向自适应水平轻扫序列。
+
+    默认采用「先朝目标/回中方向轻扫 2 步，再向反方向轻扫 3 步」的双向扫掠，
+    无论镜头初始停在最左（町中侧）还是最右（宠物侧），均可在 5 步内覆盖中央区域。
+    """
+    if max_swipes <= 0:
+        return []
+
+    if target_side == COURTYARD_CAMERA_RIGHT:
+        first = COURTYARD_PAN_LEFT if camera_side == COURTYARD_CAMERA_RIGHT else COURTYARD_PAN_RIGHT
+    elif target_side == COURTYARD_CAMERA_LEFT:
+        first = COURTYARD_PAN_RIGHT if camera_side == COURTYARD_CAMERA_LEFT else COURTYARD_PAN_LEFT
+    elif camera_side == COURTYARD_CAMERA_RIGHT:
+        first = COURTYARD_PAN_LEFT
+    elif camera_side == COURTYARD_CAMERA_LEFT:
+        first = COURTYARD_PAN_RIGHT
+    else:
+        first = COURTYARD_PAN_RIGHT
+
+    opposite = COURTYARD_PAN_LEFT if first == COURTYARD_PAN_RIGHT else COURTYARD_PAN_RIGHT
+    plan = [first, first, opposite, opposite, opposite]
+    if max_swipes > len(plan):
+        cycle = [first, first, first, opposite, opposite, opposite]
+        repeats = (max_swipes - len(plan) + len(cycle) - 1) // len(cycle)
+        plan.extend(cycle * repeats)
+    return plan[:max_swipes]
+
+
+def sample_courtyard_pan_points(
+    pan_direction: str,
+    *,
+    rng: random.Random | None = None,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """在庭院中段安全带（避开顶部灯笼与底部卷轴）采样水平拟人轻扫起止坐标。
+
+    - `COURTYARD_PAN_RIGHT`: 镜头向右移动（找右侧目标或从町中侧回中）-> 手指从右向左拖动 (`x1 > x2`)
+    - `COURTYARD_PAN_LEFT`: 镜头向左移动（找左侧目标或从宠物侧回中）-> 手指从左向右拖动 (`x1 < x2`)
+    """
+    if pan_direction not in (COURTYARD_PAN_LEFT, COURTYARD_PAN_RIGHT):
+        raise ValueError(f"Unsupported courtyard pan direction: {pan_direction}")
+    rand = rng if rng is not None else random
+    start_y = rand.randint(345, 405)
+    end_y = max(320, min(430, start_y + rand.randint(-18, 18)))
+    delta_x = rand.randint(280, 380)
+    if pan_direction == COURTYARD_PAN_RIGHT:
+        start_x = rand.randint(760, 860)
+        end_x = max(340, start_x - delta_x)
+    else:
+        start_x = rand.randint(420, 520)
+        end_x = min(940, start_x + delta_x)
+    return (start_x, start_y), (end_x, end_y)
 
 
 class _NavigationBudget:
@@ -98,6 +172,274 @@ class GameUi(BaseTask, GameUiAssets):
         confirm = getattr(self.device, "confirm_control_progress", None)
         if callable(confirm):
             confirm(buttons)
+
+    # 庭院底部卷轴展开态锚点（固定 HUD，不随镜头左右移动）
+    COURTYARD_SCROLL_OPEN_ANCHORS = (
+        GameUiAssets.I_MAIN_GOTO_SHIKIGAMI_RECORDS,
+        GameUiAssets.I_MAIN_GOTO_ONMYODO,
+        GameUiAssets.I_MAIN_GOTO_FRIENDS,
+        GameUiAssets.I_MAIN_GOTO_GUILD,
+        GameUiAssets.I_MAIN_GOTO_MALL,
+    )
+    # 依赖庭院底部卷轴展开的导航入口动作
+    COURTYARD_SCROLL_ACTIONS = (
+        GameUiAssets.I_MAIN_GOTO_SHIKIGAMI_RECORDS,
+        GameUiAssets.I_MAIN_GOTO_ONMYODO,
+        GameUiAssets.I_MAIN_GOTO_FRIENDS,
+        GameUiAssets.I_MAIN_GOTO_DAILY,
+        GameUiAssets.I_MAIN_GOTO_MALL,
+        GameUiAssets.I_MAIN_GOTO_GUILD,
+        GameUiAssets.I_MAIN_GOTO_TEAM,
+        GameUiAssets.I_MAIN_GOTO_COLLECTION,
+        GameUiAssets.I_MAIN_GOTO_TRAVEL,
+    )
+    # 随庭院镜头左右移动的场景入口动作
+    COURTYARD_SCENE_ACTIONS = (
+        GameUiAssets.I_MAIN_GOTO_EXPLORATION,
+        GameUiAssets.I_MAIN_GOTO_TOWN,
+        GameUiAssets.I_MAIN_GOTO_SUMMON,
+        PetsAssets.I_PET_HOUSE,
+    )
+
+    def _courtyard_sleep(self, duration: float) -> None:
+        if duration <= 0:
+            return
+        if getattr(self, "_navigation_budgets", ()):
+            self._navigation_sleep(duration)
+        else:
+            time.sleep(duration)
+
+    def _courtyard_scroll_open_anchor_rules(self) -> tuple:
+        return (
+            self.I_MAIN_GOTO_SHIKIGAMI_RECORDS,
+            self.I_MAIN_GOTO_ONMYODO,
+            self.I_MAIN_GOTO_FRIENDS,
+            self.I_MAIN_GOTO_GUILD,
+            self.I_MAIN_GOTO_MALL,
+        )
+
+    def _is_courtyard_scroll_action(self, action) -> bool:
+        return any(action is rule or action == rule for rule in self.COURTYARD_SCROLL_ACTIONS)
+
+    def _is_courtyard_scene_action(self, action) -> bool:
+        return any(action is rule or action == rule for rule in self.COURTYARD_SCENE_ACTIONS)
+
+    def _courtyard_target_side(self, target) -> str | None:
+        if target is None:
+            return COURTYARD_CAMERA_CENTER
+        if target is PetsAssets.I_PET_HOUSE or target == PetsAssets.I_PET_HOUSE:
+            return COURTYARD_CAMERA_RIGHT
+        if target is GameUiAssets.I_MAIN_GOTO_TOWN or target == GameUiAssets.I_MAIN_GOTO_TOWN:
+            return COURTYARD_CAMERA_LEFT
+        if target is GameUiAssets.I_MAIN_GOTO_EXPLORATION or target == GameUiAssets.I_MAIN_GOTO_EXPLORATION:
+            return COURTYARD_CAMERA_CENTER
+        return None
+
+    def get_courtyard_scroll_state(self, *, skip_first_screenshot: bool = True) -> str:
+        """检测庭院底部卷轴当前状态：open（展开）/ closed（收起）/ unknown（未知）。"""
+        self.maybe_screenshot(skip_first_screenshot)
+        open_hits = sum(1 for rule in self._courtyard_scroll_open_anchor_rules() if self.appear(rule))
+        close_marker = bool(self.appear(self.I_MAIN_SCROLL_CLOSE) or self.appear(RestartAssets.I_LOGIN_COURTYARD))
+        if open_hits >= 2 or (open_hits >= 1 and not close_marker):
+            return COURTYARD_SCROLL_OPEN
+        if close_marker:
+            return COURTYARD_SCROLL_CLOSED
+        return COURTYARD_SCROLL_UNKNOWN
+
+    def ensure_courtyard_scroll(
+        self,
+        expanded: bool = True,
+        *,
+        max_attempts: int = 3,
+        settle_wait: float = 0.6,
+    ) -> bool:
+        """确保庭院底部卷轴处于目标展开/收起状态（幂等且有界重试）。"""
+        target_state = COURTYARD_SCROLL_OPEN if expanded else COURTYARD_SCROLL_CLOSED
+        current_state = self.get_courtyard_scroll_state(skip_first_screenshot=True)
+        if current_state == target_state:
+            return True
+
+        for attempt in range(1, max(1, int(max_attempts)) + 1):
+            self._check_navigation_budget(poll=True)
+            if self.appear(self.I_MAIN_SCROLL_CLOSE):
+                self._execute_action(self.I_MAIN_SCROLL_CLOSE, interval=None, skip_first_screenshot=True)
+            else:
+                self._execute_action(RestartAssets.C_LOGIN_SCROLL_CLOSE_AREA, interval=None, skip_first_screenshot=True)
+            self._courtyard_sleep(settle_wait)
+            current_state = self.get_courtyard_scroll_state(skip_first_screenshot=False)
+            if current_state == target_state:
+                logger.info(
+                    f"Courtyard scroll {'expanded' if expanded else 'collapsed'} "
+                    f"(attempts={attempt})"
+                )
+                self._confirm_navigation_progress()
+                return True
+
+        logger.warning(
+            f"Courtyard scroll failed to reach {target_state} "
+            f"(last_state={current_state}, attempts={max_attempts})"
+        )
+        return False
+
+    def expand_courtyard_scroll(self, *, max_attempts: int = 3, settle_wait: float = 0.6) -> bool:
+        """展开庭院底部卷轴。"""
+        return self.ensure_courtyard_scroll(expanded=True, max_attempts=max_attempts, settle_wait=settle_wait)
+
+    def collapse_courtyard_scroll(self, *, max_attempts: int = 3, settle_wait: float = 0.6) -> bool:
+        """收起庭院底部卷轴。"""
+        return self.ensure_courtyard_scroll(expanded=False, max_attempts=max_attempts, settle_wait=settle_wait)
+
+    def detect_courtyard_camera_side(self, *, skip_first_screenshot: bool = True) -> str:
+        """根据可见地标推断庭院当前镜头位置：center / left（町中侧）/ right（宠物侧）/ unknown。"""
+        self.maybe_screenshot(skip_first_screenshot)
+        if self.appear(self.I_MAIN_GOTO_EXPLORATION) or self.appear(self.I_CHECK_MAIN):
+            return COURTYARD_CAMERA_CENTER
+        if self.appear(PetsAssets.I_PET_HOUSE):
+            return COURTYARD_CAMERA_RIGHT
+        if self.appear(self.I_MAIN_GOTO_TOWN) or self.appear(self.I_MAIN_GOTO_SUMMON):
+            return COURTYARD_CAMERA_LEFT
+        return COURTYARD_CAMERA_UNKNOWN
+
+    def _has_courtyard_clue(self) -> bool:
+        """判断当前帧是否包含庭院固定 HUD 或左右地标线索（用于镜头偏移+卷轴收起时的识别兜底）。"""
+        if getattr(getattr(self, "device", None), "image", None) is None:
+            return False
+        if not callable(getattr(self, "appear", None)):
+            return False
+        clue_rules = (
+            self.I_CHECK_MAIN,
+            self.I_MAIN_SCROLL_CLOSE,
+            RestartAssets.I_LOGIN_COURTYARD,
+            self.I_MAIN_GOTO_EXPLORATION,
+            self.I_MAIN_GOTO_TOWN,
+            self.I_MAIN_GOTO_SUMMON,
+            PetsAssets.I_PET_HOUSE,
+            self.I_MAIN_GOTO_SHIKIGAMI_RECORDS,
+            self.I_MAIN_GOTO_ONMYODO,
+        )
+        return any(self.appear(rule) for rule in clue_rules)
+
+    def _courtyard_gentle_pan(
+        self,
+        pan_direction: str,
+        *,
+        rng: random.Random | None = None,
+    ) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        """执行一次水平拟人轻扫，移动庭院镜头。"""
+        p1, p2 = sample_courtyard_pan_points(pan_direction, rng=rng)
+        control_name = f"COURTYARD_PAN_{pan_direction.upper()}"
+        logger.info(f"Courtyard gentle pan ({pan_direction}): {p1} -> {p2}")
+        result = self.device.swipe(
+            p1=p1,
+            p2=p2,
+            duration=(0.28, 0.42),
+            control_name=control_name,
+        )
+        if result is False:
+            return None
+        return p1, p2
+
+    def _is_courtyard_target_visible(self, target) -> bool:
+        if target is None:
+            return bool(self.appear(self.I_MAIN_GOTO_EXPLORATION) or self.appear(self.I_CHECK_MAIN))
+        if isinstance(target, (RuleImage, RuleGif, RuleOcr)):
+            return bool(self.appear(target))
+        if callable(target):
+            return bool(self._invoke_callable(target))
+        return False
+
+    def reset_courtyard_view(
+        self,
+        *,
+        target=None,
+        ensure_scroll: bool | None = None,
+        max_swipes: int = 5,
+        settle_wait: float = 0.45,
+        rng: random.Random | None = None,
+    ) -> bool:
+        """自适应复位庭院镜头与底部卷轴状态。
+
+        - 若目标为底部卷轴入口，优先展开底部卷轴并校验目标可见；
+        - 若镜头偏移导致探索灯笼或目标场景入口不可见，先按地标推断方向执行双向水平拟人轻扫；
+        - 支持同时要求展开或收起底部卷轴（默认 `target=None` 时一并确保底部卷轴展开）。
+        """
+        self._check_navigation_budget()
+        self.maybe_screenshot(skip_first_screenshot=True)
+
+        if target is not None and self._is_courtyard_scroll_action(target):
+            if self._is_courtyard_target_visible(target):
+                return True
+            self.ensure_courtyard_scroll(expanded=True)
+            self.screenshot()
+            return self._is_courtyard_target_visible(target)
+
+        want_scroll = ensure_scroll if ensure_scroll is not None else (True if target is None else None)
+        if want_scroll is not None:
+            scroll_state = self.get_courtyard_scroll_state(skip_first_screenshot=True)
+            desired_scroll = COURTYARD_SCROLL_OPEN if want_scroll else COURTYARD_SCROLL_CLOSED
+            if scroll_state != desired_scroll and scroll_state != COURTYARD_SCROLL_UNKNOWN:
+                self.ensure_courtyard_scroll(expanded=want_scroll)
+                self.screenshot()
+
+        if self._is_courtyard_target_visible(target):
+            return True
+
+        camera_side = self.detect_courtyard_camera_side(skip_first_screenshot=True)
+        target_side = self._courtyard_target_side(target)
+        pan_plan = plan_courtyard_pan_sequence(
+            camera_side=camera_side,
+            target_side=target_side,
+            max_swipes=max_swipes,
+        )
+        logger.info(
+            f"Courtyard view reset start: camera_side={camera_side}, "
+            f"target={self._action_name(target) if target is not None else 'MAIN_LANTERN'}, "
+            f"plan={pan_plan}"
+        )
+
+        for step_idx, direction in enumerate(pan_plan, start=1):
+            self._check_navigation_budget(poll=True)
+            swiped = self._courtyard_gentle_pan(direction, rng=rng)
+            if swiped is None:
+                continue
+            self._courtyard_sleep(settle_wait)
+            self.screenshot()
+            if self._is_courtyard_target_visible(target):
+                if want_scroll is not None:
+                    scroll_state = self.get_courtyard_scroll_state(skip_first_screenshot=True)
+                    desired_scroll = COURTYARD_SCROLL_OPEN if want_scroll else COURTYARD_SCROLL_CLOSED
+                    if scroll_state != desired_scroll:
+                        self.ensure_courtyard_scroll(expanded=want_scroll)
+                logger.info(
+                    f"Courtyard view reset succeeded after {step_idx} pan(s) "
+                    f"(last_dir={direction})"
+                )
+                self._confirm_navigation_progress()
+                return True
+
+        logger.warning(
+            f"Courtyard view reset did not find target "
+            f"({self._action_name(target) if target is not None else 'MAIN_LANTERN'}) "
+            f"within {len(pan_plan)} pan(s)"
+        )
+        return False
+
+    def _recover_courtyard_transition_target(self, transition: Transition) -> bool:
+        """从庭院出发但入口动作未命中时，按动作类型尝试展开底部卷轴或水平轻扫复位镜头。"""
+        action = transition.action
+        if self._is_courtyard_scroll_action(action):
+            logger.info(f"Courtyard transition target in bottom scroll not visible ({self._action_name(action)}); expanding scroll")
+            if self.ensure_courtyard_scroll(expanded=True):
+                return self._execute_action(action, interval=0.8, skip_first_screenshot=True)
+            return False
+
+        if self._is_courtyard_scene_action(action):
+            logger.info(f"Courtyard scene target not visible ({self._action_name(action)}); panning camera to recover")
+            if self.reset_courtyard_view(target=action, ensure_scroll=None):
+                return self._execute_action(action, interval=0.8, skip_first_screenshot=True)
+            return False
+
+        return False
 
     # 全局未知页关闭动作，所有任务共享。
     DEFAULT_UNKNOWN_CLOSERS = [
@@ -618,6 +960,12 @@ class GameUi(BaseTask, GameUiAssets):
                 break
 
         self._check_navigation_budget()
+        # 庭院入口可能因底部卷轴收起或镜头左右偏移而不可见：
+        # 先按入口类型自动展开卷轴或水平拟人轻扫复位镜头，再补点一次。
+        if not action_done and source.key == "page_main":
+            if self._recover_courtyard_transition_target(transition):
+                action_done = True
+
         # 町中入口图标可能因动画或皮肤变化无法通过模板识别。只有在
         # 重新确认当前页仍为 town，且目标动作具有固定图标区域时，
         # 才机械点击一次 roi_front 中心作为保底。
@@ -829,6 +1177,23 @@ class GameUi(BaseTask, GameUiAssets):
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
         if self.device.app_lost_login():
             raise GameNotRunningError('Client dropped back to login')
+
+        # 庭院镜头严重偏左/偏右且底部卷轴收起时，page_main 可能整体失配；
+        # 在触发 ESC 退出弹窗前，优先检测庭院线索并执行卷轴展开与水平轻扫复位。
+        last_close = self.navigator.unknown_close_history[-1] if self.navigator.unknown_close_history else None
+        if (
+            last_close not in ("courtyard_reset", "courtyard_reset_failed")
+            and self.get_current_page(skip_first_screenshot=True, fallback=True) is None
+            and self._has_courtyard_clue()
+        ):
+            logger.info("Courtyard clue detected on unrecognized screen; resetting scroll and camera view")
+            recovered = self.reset_courtyard_view(target=None, ensure_scroll=True)
+            scroll_recovered = self.get_courtyard_scroll_state(skip_first_screenshot=True) == COURTYARD_SCROLL_OPEN
+            if recovered or scroll_recovered:
+                self._record_unknown_close_event("courtyard_reset")
+                self.navigator.current_page = None
+                return True
+            self._record_unknown_close_event("courtyard_reset_failed")
 
         # 仅在完全未识别的页面走顶部返回/关闭图标或有界 ESC 恢复；
         # 已注册但跳转失败的页面继续保留局部 closer 与任务弹窗处理。

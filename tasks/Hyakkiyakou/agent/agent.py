@@ -28,8 +28,8 @@ def embed_patch_in_canvas(canvas, patch, position=(0, 0), patch_size=(300, 300))
     canvas_height, canvas_width = 720, 1280
     patch_height, patch_width = patch_size
     pos_x, pos_y = position
-    pos_x = max(0, min(pos_x, canvas_width))
-    pos_y = max(0, min(pos_y, canvas_width))
+    pos_x = max(0, min(int(pos_x), canvas_width))
+    pos_y = max(0, min(int(pos_y), canvas_height))
 
     x1 = pos_x - patch_width // 2
     y1 = pos_y - patch_height // 2
@@ -58,7 +58,7 @@ class Agent:
     OBSERVE_THRESHOLD = 0.6
     # --------------------------------------------------------------------------------
 
-    def __init__(self, strategy: dict = None):
+    def __init__(self, strategy: dict = None, *, rng=None):
         self.z = np.zeros((720, 1280), dtype=np.float32)
         self.focus: Focus = None
         # 
@@ -75,6 +75,8 @@ class Agent:
         self.auto_bean: bool = strategy.get('auto_bean', False)
         #
         self.last_throw_time = datetime.now()
+        self.last_click_pos: tuple[int, int] | None = None
+        self._rng = rng
         self.dbg_throw: int = 0
         self.dbg_throw_n: int = 0
 
@@ -116,8 +118,8 @@ class Agent:
     @classmethod
     def argmax_gamma(cls, z: np.ndarray, tracks: list[tuple]) -> Focus:
         max_y, max_x = np.unravel_index(np.argmax(z), z.shape)
-        max_variance = 2000
-        max_index = -1
+        max_variance = float('inf')
+        max_index = 0
         for index, track in enumerate(tracks):
             _id, _class, _conf, _cx, _cy, _w, _h, _v = track
             variance = (max_x - _cx)**2 + (max_y - _cy)**2
@@ -136,9 +138,17 @@ class Agent:
         self.check_observe(tracks=tracks)
         if self.focus is None:
             return not_decision
-        result = self.focus.decision(tracks=tracks, strategy=self.strategy, state=[delta_time] + state, freeze=freeze)
+        result = self.focus.decision(
+            tracks=tracks,
+            strategy=self.strategy,
+            state=[delta_time] + state,
+            freeze=freeze,
+            last_click=self.last_click_pos,
+            rng=self._rng,
+        )
         if result[2]:
             self.last_throw_time = new_time
+            self.last_click_pos = (int(result[0]), int(result[1]))
             self.dbg_throw += 1
         else:
             self.dbg_throw_n += 1
