@@ -1775,7 +1775,23 @@ class BattleWait(BaseTask, GeneralBattleAssets):
                     continue
                 result = handler()
                 if handler.__name__.startswith('_bw_completion') and result == HookSignal.DONE:
-                    return runtime.pub_ctx.per_battle.success == BattleResult.SUCCESS
+                    win = runtime.pub_ctx.per_battle.success == BattleResult.SUCCESS
+                    device = getattr(self, 'device', None)
+                    stats = getattr(self, '_daily_stats', None) or (
+                        getattr(device, '_daily_stats', None) if device is not None else None
+                    )
+                    if stats is not None:
+                        task_name = (
+                            getattr(self, '_stats_task_name', None)
+                            or (getattr(device, '_stats_task_name', None) if device is not None else None)
+                            or self.__class__.__name__
+                        )
+                        try:
+                            stats.record_battle(task_name, win=bool(win))
+                        except Exception:
+                            pass
+                        self._stats_battle_recorded = True
+                    return win
                 if result == HookSignal.CONTINUE:
                     continue
 

@@ -51,10 +51,24 @@ class GeneralBattle(BattleWait, GeneralBuff):
             if self.is_in_battle(False):
                 self.green_mark(config.green_enable, config.green_mark)
             # 战中设置
+            self._stats_battle_recorded = False
             win = self.battle_wait(random_click_swipt_enable=config.random_click_swipt_enable)
             confirm = getattr(self.device, 'confirm_task_round_progress', None)
             if callable(confirm):
                 confirm()
+            if not getattr(self, '_stats_battle_recorded', False):
+                stats = getattr(self, '_daily_stats', None) or getattr(self.device, '_daily_stats', None)
+                if stats is not None:
+                    task_name = (
+                        getattr(self, '_stats_task_name', None)
+                        or getattr(self.device, '_stats_task_name', None)
+                        or self.__class__.__name__
+                    )
+                    try:
+                        stats.record_battle(task_name, win=bool(win))
+                    except Exception:
+                        pass
+                    self._stats_battle_recorded = True
         finally:
             self.device._time_critical_clicks = previous_time_critical
             self.device._in_battle_phase = previous_in_battle
@@ -66,6 +80,17 @@ class GeneralBattle(BattleWait, GeneralBuff):
             rest_sec = guard.check_burst_rest(anti_ban_cfg)
             if rest_sec > 0:
                 logger.info(f'Anti-ban safe round-boundary micro-break: {rest_sec:.1f}s')
+                stats = getattr(self, '_daily_stats', None) or getattr(self.device, '_daily_stats', None)
+                if stats is not None:
+                    task_name = (
+                        getattr(self, '_stats_task_name', None)
+                        or getattr(self.device, '_stats_task_name', None)
+                        or self.__class__.__name__
+                    )
+                    try:
+                        stats.record_micro_break(rest_sec, task=task_name, boundary='round')
+                    except Exception:
+                        pass
                 clear_stuck = getattr(self.device, 'stuck_record_clear', None)
                 if callable(clear_stuck):
                     clear_stuck()
