@@ -25,7 +25,8 @@ from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_hyakkiyakou, page_main, page_onmyodo
 from tasks.Hyakkiyakou.config import InferenceEngine, ModelPrecision
 from tasks.Hyakkiyakou.agent.agent import Agent
-from tasks.Hyakkiyakou.slave.hya_slave import HyaSlave
+from tasks.Hyakkiyakou.agent.strategy import should_switch_bean_setting
+from tasks.Hyakkiyakou.slave.hya_slave import HyaBuff, HyaSlave
 from tasks.Hyakkiyakou.debugger import Debugger
 
 
@@ -264,6 +265,7 @@ class ScriptTask(GameUi, HyaSlave, SwitchOnmyoji):
         # 正式开始
         logger.hr('Start Hyakkiyakou')
         init_bean_flag: bool = False
+        self._last_bean_switch_time: float = 0.0
         last_action = [0, 0, False, 10]
         self.hya_fs_check_timer.reset()
         if self._config.debug_config.hya_show:
@@ -313,12 +315,45 @@ class ScriptTask(GameUi, HyaSlave, SwitchOnmyoji):
         # you maybe update oashya
         self.tracker.clear_tracks()
 
+    def _adjust_bean_count_if_needed(self, desired_bean: int, state: list) -> bool:
+        """Switch between 5 and 10 beans with cooldown hysteresis when auto_bean is enabled."""
+        auto_bean = bool(self._config.hyakkiyakou_config.hya_auto_bean)
+        if not auto_bean or len(state) < 3:
+            return False
+        remaining_beans = int(state[0])
+        current_bean = int(state[2])
+        buff_states = state[3:] if len(state) > 3 else ()
+        urgent_upgrade = any(b == HyaBuff.BUFF_STATE6 for b in buff_states)
+        now = time.monotonic()
+        last_switch = getattr(self, '_last_bean_switch_time', 0.0)
+        elapsed = now - last_switch if last_switch > 0 else float('inf')
+
+        if not should_switch_bean_setting(
+            auto_bean=auto_bean,
+            desired_bean=int(desired_bean),
+            current_bean=current_bean,
+            remaining_beans=remaining_beans,
+            elapsed_since_last_switch=elapsed,
+            urgent_upgrade=urgent_upgrade,
+        ):
+            return False
+
+        if desired_bean == 10:
+            self.bean_05to10()
+        else:
+            self.bean_10to05()
+        state[2] = int(desired_bean)
+        self._last_bean_switch_time = now
+        logger.info(f'Hyakkiyakou adaptive bean switch: {current_bean} -> {desired_bean} (remain={remaining_beans})')
+        return True
+
     def do_action(self, action: list, state):
         x, y, throw, bean = action
         if not throw:
             return
         if state[0] <= 0:
             return
+        self._adjust_bean_count_if_needed(bean, state)
         self.fast_click(x=x, y=y, control_method=self._config.debug_config.hya_control_method)
 
 

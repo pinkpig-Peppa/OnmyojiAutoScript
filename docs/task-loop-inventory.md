@@ -29,7 +29,7 @@
 | GuildBanquet | 1 | 0 | — |
 | HeroTest | 6 | 5 | `enter_battle:69`, `battle_wait:100`, `hero2_skill_wait:176`, `switch_hero:207`, `hero1_skill_wait:126` |
 | Hunt | 3 | 3 | `kirin:105`, `netherworld:126`, `battle_wait:167` |
-| Hyakkiyakou | 23 | 17 | `show_track:56`, `save_one:40`, `save_one:53`, `one:254`, `one:271`, `invite_friend:234`, `exp_enter:177`, `exp_exit:188`, `open_expect_level:329`, `open_expect_level:348`, `open_expect_level:355`, `record_one:81`, `record_one:113`, `back_one:131`, `back_one:139`, `back_one:147`, `parse_one:73` |
+| Hyakkiyakou | 23 | 17 | `show_track:56`, `save_one:40`, `save_one:53`, `one:255`, `one:273`, `invite_friend:234`, `exp_enter:177`, `exp_exit:188`, `open_expect_level:329`, `open_expect_level:348`, `open_expect_level:355`, `record_one:81`, `record_one:113`, `back_one:131`, `back_one:139`, `back_one:147`, `parse_one:73` |
 | KekkaiActivation | 11 | 10 | `run:47`, `run_activation:110`, `goto_cards:169`, `check_card_effect:203`, `screening_card:242`, `screening_card:253`, `screening_card:262`, `check_max_lv:396`, `run_activation:142`, `screening_card:269` |
 | KekkaiUtilize | 17 | 11 | `check_max_lv:131`, `goto_realm:197`, `realm_goto_grown:333`, `grown_goto_utilize:353`, `switch_friend_list:377`, `_select_optimal_resource_card:524`, `back_guild:717`, `back_realm:736`, `_exit_to_realm:219`, `_check_ap_box:237`, `_check_exp_box:279` |
 | KittyShop | 4 | 4 | `run:29`, `_run:58`, `_run:82`, `_select_kitty:93` |
