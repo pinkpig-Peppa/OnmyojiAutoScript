@@ -278,8 +278,9 @@ class ScriptTask(GameUi, HyaSlave, SwitchOnmyoji):
                 continue
             if not init_bean_flag:
                 init_bean_flag = True
-                self.bean_05to10()
-                time.sleep(0.5)
+                if not self._config.hyakkiyakou_config.hya_auto_bean:
+                    self.bean_05to10()
+                    time.sleep(0.5)
             #修改：在这里不再区分freeze，而是将状态传到decision用于执行冻结策略
             #目前被禁用了 因为冰冻状态下检测正确率约等于0 全是蝉冰雪女 =.=
             if not self.appear(self.I_HFREEZE):
@@ -323,7 +324,10 @@ class ScriptTask(GameUi, HyaSlave, SwitchOnmyoji):
         remaining_beans = int(state[0])
         current_bean = int(state[2])
         buff_states = state[3:] if len(state) > 3 else ()
-        urgent_upgrade = any(b == HyaBuff.BUFF_STATE6 for b in buff_states)
+        urgent_upgrade = any(
+            b in (HyaBuff.BUFF_STATE5, HyaBuff.BUFF_STATE6, HyaBuff.BUFF_STATE7)
+            for b in buff_states
+        )
         now = time.monotonic()
         last_switch = getattr(self, '_last_bean_switch_time', 0.0)
         elapsed = now - last_switch if last_switch > 0 else float('inf')

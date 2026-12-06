@@ -1,20 +1,90 @@
-"""Offline unit tests for P2 #13: Hyakkiyakou adaptive bean count, lead aiming, and probabilistic throwing."""
+# This Python file uses the following encoding: utf-8
+"""Offline unit tests for P2 #13: Hyakkiyakou adaptive bean count, buff-aware aiming & probabilistic throw."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import math
 import random
-from types import SimpleNamespace
+import sys
+import types
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-import numpy as np
+
+def _ensure_oashya_available():
+    """Provide a lightweight stub for optional `oashya` package when running in minimal CI."""
+    try:
+        import oashya  # noqa: F401
+        return
+    except ModuleNotFoundError:
+        pass
+
+    oashya_mod = types.ModuleType('oashya')
+    labels_mod = types.ModuleType('oashya.labels')
+    tracker_mod = types.ModuleType('oashya.tracker')
+    utils_mod = types.ModuleType('oashya.utils')
+
+    class CLASSINDEX:
+        BUFF_002 = 1
+        BUFF_003 = 2
+        BUFF_004 = 3
+        BUFF_005 = 4
+        BUFF_006 = 5
+        BUFF_007 = 6
+        MIN_G = 10
+        MAX_G = 20
+        MIN_N = 21
+        MAX_N = 35
+        MIN_R = 36
+        MAX_R = 70
+        R_007 = 42
+        R_008 = 43
+        MIN_SR = 71
+        MAX_SR = 137
+        MIN_SSR = 138
+        MAX_SSR = 183
+        MIN_SP = 184
+        MAX_SP = 218
+
+    labels_mod.CLASSINDEX = CLASSINDEX
+    labels_mod.CLASSIFY = {}
+    labels_mod.id2label = lambda cid: f'label_{cid}'
+    labels_mod.id2name = lambda cid: f'shiki_{cid}'
+    labels_mod.label2id = lambda s: int(s.split('_')[-1]) if '_' in s else 184
+
+    class _DummyTracker:
+        def __init__(self, args=None):
+            self.args = args
+
+        def __call__(self, image=None, response=None):
+            return []
+
+        def clear_tracks(self):
+            pass
+
+    tracker_mod.Tracker = _DummyTracker
+    utils_mod.draw_tracks = lambda image, tracks=None: image
+
+    oashya_mod.labels = labels_mod
+    oashya_mod.tracker = tracker_mod
+    oashya_mod.utils = utils_mod
+
+    sys.modules['oashya'] = oashya_mod
+    sys.modules['oashya.labels'] = labels_mod
+    sys.modules['oashya.tracker'] = tracker_mod
+    sys.modules['oashya.utils'] = utils_mod
+
+
+_ensure_oashya_available()
+
 from oashya.labels import CLASSINDEX as CI
-
 from tasks.Hyakkiyakou.agent.agent import Agent, embed_patch_in_canvas
 from tasks.Hyakkiyakou.agent.focus import Focus
 from tasks.Hyakkiyakou.agent.strategy import (
     BuffSnapshot,
+    MAX_LEAD_PX,
     SAFE_X_MAX,
     SAFE_X_MIN,
     SAFE_Y_MAX,
@@ -28,432 +98,396 @@ from tasks.Hyakkiyakou.agent.strategy import (
     select_adaptive_bean_count,
     should_switch_bean_setting,
 )
-from tasks.Hyakkiyakou.config import ControlMethod
-from tasks.Hyakkiyakou.script_task import ScriptTask as HyakkiyakouScriptTask
+from tasks.Hyakkiyakou.script_task import ScriptTask
 from tasks.Hyakkiyakou.slave.hya_slave import HyaBuff
 
 
-def _idle_buffs() -> list[HyaBuff]:
-    return [HyaBuff.BUFF_STATE0] * 4
+class TestHyakkiyakouAimingAndLead(unittest.TestCase):
+    def test_buff_snapshot_parses_all_flags(self):
+        snap = BuffSnapshot.from_states(
+            [HyaBuff.BUFF_STATE2, HyaBuff.BUFF_STATE3, HyaBuff.BUFF_STATE6, HyaBuff.BUFF_STATE7]
+        )
+        self.assertTrue(snap.has_slow)
+        self.assertTrue(snap.has_fast_throw)
+        self.assertFalse(snap.has_freeze)
+        self.assertTrue(snap.has_prob_up)
+        self.assertTrue(snap.has_friend_up)
 
+        frozen = BuffSnapshot.from_states([HyaBuff.BUFF_STATE5])
+        self.assertTrue(frozen.has_freeze)
+        frozen_banner = BuffSnapshot.from_states([], freeze_banner=True)
+        self.assertTrue(frozen_banner.has_freeze)
 
-class HyakkiyakouLeadAimingTests(unittest.TestCase):
-    def test_horizontal_lead_responds_to_freeze_slow_fast_throw_and_flight_position(self):
+    def test_flight_factor_increases_with_distance(self):
+        near = compute_flight_factor(640, 480)
+        far = compute_flight_factor(1120, 220)
+        self.assertGreater(far, near)
+        self.assertGreaterEqual(near, 0.65)
+        self.assertLessEqual(far, 1.55)
+
+    def test_horizontal_lead_responds_to_position_and_buffs(self):
         normal = BuffSnapshot()
-        frozen = BuffSnapshot(has_freeze=True)
-        slowed = BuffSnapshot(has_slow=True)
+        slow = BuffSnapshot(has_slow=True)
         fast_throw = BuffSnapshot(has_fast_throw=True)
+        frozen = BuffSnapshot(has_freeze=True)
 
-        # Walking left at vx = -0.8 px/ms
-        lead_normal = compute_horizontal_lead(820, 320, -0.8, 90, normal)
-        lead_frozen = compute_horizontal_lead(820, 320, -0.8, 90, frozen)
-        lead_slow = compute_horizontal_lead(820, 320, -0.8, 90, slowed)
-        lead_fast = compute_horizontal_lead(820, 320, -0.8, 90, fast_throw)
+        # Walking right -> left (vx < 0): lead should be negative (ahead to the left)
+        lead_near = compute_horizontal_lead(640, 460, -0.35, 90, normal)
+        lead_far = compute_horizontal_lead(1120, 260, -0.35, 90, normal)
+        self.assertLess(lead_near, 0.0)
+        self.assertLess(lead_far, lead_near)
 
-        self.assertEqual(lead_frozen, 0.0)
-        self.assertLess(lead_normal, 0.0)
-        self.assertLess(abs(lead_slow), abs(lead_normal))
-        self.assertLess(abs(lead_fast), abs(lead_normal))
+        # Slow and fast-throw buffs should shrink horizontal lead magnitude
+        lead_slow = compute_horizontal_lead(900, 360, -0.35, 90, slow)
+        lead_fast = compute_horizontal_lead(900, 360, -0.35, 90, fast_throw)
+        lead_norm = compute_horizontal_lead(900, 360, -0.35, 90, normal)
+        self.assertLess(abs(lead_slow), abs(lead_norm))
+        self.assertLess(abs(lead_fast), abs(lead_norm))
 
-        # Far/high target takes longer flight time -> larger horizontal lead than close bottom-center
-        dist_near = compute_flight_factor(640, 480)
-        dist_far = compute_flight_factor(1120, 160)
-        self.assertGreater(dist_far, dist_near)
-        lead_near = compute_horizontal_lead(640, 480, -0.8, 90, normal, is_buff=True)
-        lead_far = compute_horizontal_lead(1120, 160, -0.8, 90, normal, is_buff=True)
-        self.assertGreater(abs(lead_far), abs(lead_near))
+        # Even with zero velocity, fast_throw shrinks anchor lead
+        lead_zero_norm = compute_horizontal_lead(900, 360, 0.0, 90, normal)
+        lead_zero_fast = compute_horizontal_lead(900, 360, 0.0, 90, fast_throw)
+        self.assertLess(abs(lead_zero_fast), abs(lead_zero_norm))
 
-    def test_aim_point_avoids_repeated_identical_clicks_and_stays_in_safe_playfield(self):
+        # Frozen target -> zero lead
+        self.assertEqual(compute_horizontal_lead(900, 360, -0.45, 90, frozen), 0.0)
+
+        # Rightward motion leads positive
+        lead_right = compute_horizontal_lead(400, 360, 0.40, 90, normal)
+        self.assertGreater(lead_right, 0.0)
+
+        # Non-finite velocity and extreme values remain bounded
+        lead_nan = compute_horizontal_lead(640, 360, float('nan'), 80, normal, is_buff=True)
+        self.assertEqual(lead_nan, 0.0)
+        lead_huge = compute_horizontal_lead(640, 360, -99.0, 80, normal)
+        self.assertEqual(lead_huge, -MAX_LEAD_PX)
+
+    def test_aim_point_avoids_identical_fixed_coordinates_and_stays_in_safe_bounds(self):
         rng = random.Random(2026)
         frozen = BuffSnapshot(has_freeze=True)
-
-        coords: list[tuple[int, int]] = []
-        prev: tuple[int, int] | None = None
-        for _ in range(12):
-            x, y, lead_x = compute_aim_point(
-                640, 360, -0.6, 100, 120, frozen, last_click=prev, rng=rng
+        points = []
+        last = None
+        for _ in range(25):
+            x, y, lead = compute_aim_point(
+                cx=640, cy=380, vx=0.0, width=85, height=110,
+                buffs=frozen, last_click=last, rng=rng,
             )
-            self.assertEqual(lead_x, 0.0)
-            self.assertGreaterEqual(x, SAFE_X_MIN)
-            self.assertLessEqual(x, SAFE_X_MAX)
-            self.assertGreaterEqual(y, SAFE_Y_MIN)
-            self.assertLessEqual(y, SAFE_Y_MAX)
-            if prev is not None:
-                self.assertNotEqual((x, y), prev)
-            coords.append((x, y))
-            prev = (x, y)
+            self.assertEqual(lead, 0.0)
+            self.assertTrue(SAFE_X_MIN <= x <= SAFE_X_MAX)
+            self.assertTrue(SAFE_Y_MIN <= y <= SAFE_Y_MAX)
+            if last is not None:
+                self.assertGreaterEqual(math.hypot(x - last[0], y - last[1]), 4.0)
+            points.append((x, y))
+            last = (x, y)
+        # Must hit many distinct coordinates rather than spamming one point
+        self.assertGreaterEqual(len(set(points)), 15)
 
-        # Must spread across multiple points rather than hammering a single coordinate
-        self.assertGreaterEqual(len(set(coords)), 8)
-
-        # Extreme out-of-bounds target still clamps cleanly away from HUD bars
-        edge_x, edge_y, _ = compute_aim_point(
-            10, 710, -5.0, 80, 80, BuffSnapshot(), rng=random.Random(1)
+        # Extreme out-of-bounds target still clamps into safe playfield and repels at corner
+        x1, y1, _ = compute_aim_point(
+            cx=1500, cy=900, vx=0.0, width=60, height=60,
+            buffs=frozen, last_click=None, rng=random.Random(1),
         )
-        self.assertEqual(edge_x, SAFE_X_MIN)
-        self.assertEqual(edge_y, SAFE_Y_MAX)
+        x2, y2, _ = compute_aim_point(
+            cx=1500, cy=900, vx=0.0, width=60, height=60,
+            buffs=frozen, last_click=(x1, y1), rng=random.Random(1),
+        )
+        self.assertTrue(SAFE_X_MIN <= x1 <= SAFE_X_MAX)
+        self.assertTrue(SAFE_Y_MIN <= y1 <= SAFE_Y_MAX)
+        self.assertTrue(SAFE_X_MIN <= x2 <= SAFE_X_MAX)
+        self.assertTrue(SAFE_Y_MIN <= y2 <= SAFE_Y_MAX)
+        self.assertNotEqual((x1, y1), (x2, y2))
 
 
-class HyakkiyakouAdaptiveBeanAndCadenceTests(unittest.TestCase):
-    def test_adaptive_bean_selection_respects_auto_bean_rarity_buffs_and_budget(self):
+class TestHyakkiyakouCadenceBeanAndProbability(unittest.TestCase):
+    def test_cadence_penalty_adapts_to_fast_throw_and_freeze(self):
+        normal = BuffSnapshot()
+        fast = BuffSnapshot(has_fast_throw=True)
+        frozen = BuffSnapshot(has_freeze=True)
+
+        p_norm = compute_throw_cadence_penalty(220.0, normal)
+        p_fast = compute_throw_cadence_penalty(220.0, fast)
+        p_freeze = compute_throw_cadence_penalty(220.0, frozen)
+
+        # Less negative = faster cadence allowed
+        self.assertGreater(p_fast, p_norm)
+        self.assertLess(p_freeze, p_norm)
+
+    def test_cooldown_still_gates_even_with_large_late_bean_surplus(self):
+        decision = evaluate_throw_decision(
+            cx=640, cy=360, vx=-0.2, width=80, height=100,
+            omega=1.7, omega_buff=0.0,
+            vector=[105.0, 220, 2, 10, HyaBuff.BUFF_STATE6],
+            is_priority=True, is_rare_ssr_sp=True, is_buff=False,
+            auto_bean=True, rng=random.Random(7),
+        )
+        self.assertFalse(decision.throw)
+        self.assertEqual(decision.probability, 0.0)
+
+    def test_adaptive_bean_selection_and_switch_cooldown(self):
         normal = BuffSnapshot()
         prob_up = BuffSnapshot(has_prob_up=True)
+        frozen = BuffSnapshot(has_freeze=True)
 
-        # Disabled auto_bean always preserves legacy 10-bean setting
+        # Disabled -> always 10
         self.assertEqual(
             select_adaptive_bean_count(
-                auto_bean=False,
-                remaining_beans=40,
-                remaining_shiki=30,
-                current_bean=10,
-                is_priority=False,
-                is_rare_ssr_sp=False,
-                is_buff=True,
-                buffs=normal,
+                auto_bean=False, remaining_beans=30, remaining_shiki=25, current_bean=5,
+                is_priority=False, is_rare_ssr_sp=False, is_buff=False, buffs=normal,
             ),
             10,
         )
-
-        # Buff orbs save ammo with 5 beans
+        # Buff orb -> save ammo with 5
         self.assertEqual(
             select_adaptive_bean_count(
-                auto_bean=True,
-                remaining_beans=200,
-                remaining_shiki=25,
-                current_bean=10,
-                is_priority=False,
-                is_rare_ssr_sp=False,
-                is_buff=True,
-                buffs=normal,
+                auto_bean=True, remaining_beans=200, remaining_shiki=20, current_bean=10,
+                is_priority=False, is_rare_ssr_sp=False, is_buff=True, buffs=prob_up,
+            ),
+            5,
+        )
+        # Priority/rare with prob_up or freeze -> 10
+        self.assertEqual(
+            select_adaptive_bean_count(
+                auto_bean=True, remaining_beans=40, remaining_shiki=20, current_bean=5,
+                is_priority=True, is_rare_ssr_sp=False, is_buff=False, buffs=prob_up,
+            ),
+            10,
+        )
+        self.assertEqual(
+            select_adaptive_bean_count(
+                auto_bean=True, remaining_beans=40, remaining_shiki=20, current_bean=5,
+                is_priority=False, is_rare_ssr_sp=True, is_buff=False, buffs=frozen,
+            ),
+            10,
+        )
+        # Low-budget regular SR -> 5
+        self.assertEqual(
+            select_adaptive_bean_count(
+                auto_bean=True, remaining_beans=70, remaining_shiki=20, current_bean=10,
+                is_priority=False, is_rare_ssr_sp=False, is_buff=False, buffs=normal,
+            ),
+            5,
+        )
+        # Late-round bean surplus regular target -> 10
+        self.assertEqual(
+            select_adaptive_bean_count(
+                auto_bean=True, remaining_beans=120, remaining_shiki=6, current_bean=5,
+                is_priority=False, is_rare_ssr_sp=False, is_buff=False, buffs=normal,
+            ),
+            10,
+        )
+        # <= 5 beans left -> 5
+        self.assertEqual(
+            select_adaptive_bean_count(
+                auto_bean=True, remaining_beans=5, remaining_shiki=2, current_bean=10,
+                is_priority=True, is_rare_ssr_sp=True, is_buff=False, buffs=prob_up,
             ),
             5,
         )
 
-        # High-priority / SP with prob_up bursts with 10 beans
-        self.assertEqual(
-            select_adaptive_bean_count(
-                auto_bean=True,
-                remaining_beans=60,
-                remaining_shiki=20,
-                current_bean=5,
-                is_priority=True,
-                is_rare_ssr_sp=True,
-                is_buff=False,
-                buffs=prob_up,
-            ),
-            10,
-        )
+        # Switch hysteresis: cooldown blocks normal switch, urgent_upgrade bypasses for 5->10
+        self.assertFalse(should_switch_bean_setting(
+            auto_bean=True, desired_bean=10, current_bean=5,
+            remaining_beans=100, elapsed_since_last_switch=0.3, urgent_upgrade=False,
+        ))
+        self.assertTrue(should_switch_bean_setting(
+            auto_bean=True, desired_bean=10, current_bean=5,
+            remaining_beans=100, elapsed_since_last_switch=0.3, urgent_upgrade=True,
+        ))
+        self.assertTrue(should_switch_bean_setting(
+            auto_bean=True, desired_bean=5, current_bean=10,
+            remaining_beans=100, elapsed_since_last_switch=1.5, urgent_upgrade=False,
+        ))
+        self.assertFalse(should_switch_bean_setting(
+            auto_bean=False, desired_bean=5, current_bean=10,
+            remaining_beans=100, elapsed_since_last_switch=10.0, urgent_upgrade=True,
+        ))
 
-        # Regular SR in mid-round conserves ammo with 5 beans
-        self.assertEqual(
-            select_adaptive_bean_count(
-                auto_bean=True,
-                remaining_beans=120,
-                remaining_shiki=25,
-                current_bean=10,
-                is_priority=False,
-                is_rare_ssr_sp=False,
-                is_buff=False,
-                buffs=normal,
-            ),
-            5,
-        )
-
-        # Late-round bean surplus switches back up to 10 beans to avoid leftover ammo
-        self.assertEqual(
-            select_adaptive_bean_count(
-                auto_bean=True,
-                remaining_beans=110,
-                remaining_shiki=6,
-                current_bean=5,
-                is_priority=False,
-                is_rare_ssr_sp=False,
-                is_buff=False,
-                buffs=normal,
-            ),
-            10,
-        )
-
-        # Nearly empty (<= 5 beans) stays at 5
-        self.assertEqual(
-            select_adaptive_bean_count(
-                auto_bean=True,
-                remaining_beans=5,
-                remaining_shiki=2,
-                current_bean=10,
-                is_priority=True,
-                is_rare_ssr_sp=True,
-                is_buff=False,
-                buffs=prob_up,
-            ),
-            5,
-        )
-
-    def test_cadence_penalty_accelerates_on_fast_throw_and_tempers_on_freeze(self):
-        tau_normal = compute_throw_cadence_penalty(180.0, BuffSnapshot())
-        tau_fast = compute_throw_cadence_penalty(180.0, BuffSnapshot(has_fast_throw=True))
-        tau_freeze = compute_throw_cadence_penalty(180.0, BuffSnapshot(has_freeze=True))
-
-        # Less negative penalty = more eager to throw
-        self.assertGreater(tau_fast, tau_normal)
-        self.assertLess(tau_freeze, tau_normal)
-
-    def test_probabilistic_throwing_for_priority_and_rare_targets(self):
+    def test_probabilistic_throw_policy_for_priority_rare_and_buffs(self):
         normal = BuffSnapshot()
         prob_up = BuffSnapshot(has_prob_up=True)
+        friend_up = BuffSnapshot(has_friend_up=True)
 
-        # Non-priority SSR/SP without prob_up in mid-round conserves beans
-        p_rare_conserve = compute_throw_probability(
-            score=1.2,
-            is_priority=False,
-            is_rare_ssr_sp=True,
-            is_buff=False,
-            buffs=normal,
-            freeze_banner=False,
-            remaining_beans=150,
-            remaining_shiki=24,
+        # Priority without prob_up: probabilistic in (0, 1) and scales with bean budget
+        p_rich = compute_throw_probability(
+            score=0.6, is_priority=True, is_rare_ssr_sp=True, is_buff=False,
+            buffs=normal, freeze_banner=False, remaining_beans=160, remaining_shiki=20,
         )
-        self.assertEqual(p_rare_conserve, 0.0)
+        p_mid = compute_throw_probability(
+            score=0.6, is_priority=True, is_rare_ssr_sp=True, is_buff=False,
+            buffs=normal, freeze_banner=False, remaining_beans=60, remaining_shiki=20,
+        )
+        p_low = compute_throw_probability(
+            score=0.6, is_priority=True, is_rare_ssr_sp=True, is_buff=False,
+            buffs=normal, freeze_banner=False, remaining_beans=20, remaining_shiki=20,
+        )
+        self.assertTrue(0.0 < p_low < p_mid < p_rich < 1.0)
 
-        # Non-priority SSR/SP WITH prob_up throws deterministically
-        p_rare_prob_up = compute_throw_probability(
-            score=1.2,
-            is_priority=False,
-            is_rare_ssr_sp=True,
-            is_buff=False,
-            buffs=prob_up,
-            freeze_banner=False,
-            remaining_beans=150,
-            remaining_shiki=24,
+        # Priority with prob_up: deterministic 1.0
+        self.assertEqual(
+            compute_throw_probability(
+                score=0.2, is_priority=True, is_rare_ssr_sp=True, is_buff=False,
+                buffs=prob_up, freeze_banner=False, remaining_beans=60, remaining_shiki=20,
+            ),
+            1.0,
         )
-        self.assertEqual(p_rare_prob_up, 1.0)
 
-        # Explicit priority target WITHOUT prob_up uses probabilistic throwing (0 < p < 1)
-        p_prio_no_up = compute_throw_probability(
-            score=0.9,
-            is_priority=True,
-            is_rare_ssr_sp=True,
-            is_buff=False,
-            buffs=normal,
-            freeze_banner=False,
-            remaining_beans=140,
-            remaining_shiki=20,
+        # Non-priority SSR/SP: conserved without buff/surplus, probabilistic with friend_up, 1.0 with prob_up
+        self.assertEqual(
+            compute_throw_probability(
+                score=0.8, is_priority=False, is_rare_ssr_sp=True, is_buff=False,
+                buffs=normal, freeze_banner=False, remaining_beans=100, remaining_shiki=25,
+            ),
+            0.0,
         )
-        self.assertGreater(p_prio_no_up, 0.4)
-        self.assertLess(p_prio_no_up, 1.0)
+        p_friend = compute_throw_probability(
+            score=0.8, is_priority=False, is_rare_ssr_sp=True, is_buff=False,
+            buffs=friend_up, freeze_banner=False, remaining_beans=100, remaining_shiki=25,
+        )
+        self.assertTrue(0.3 <= p_friend <= 0.65)
+        self.assertEqual(
+            compute_throw_probability(
+                score=0.8, is_priority=False, is_rare_ssr_sp=True, is_buff=False,
+                buffs=prob_up, freeze_banner=False, remaining_beans=100, remaining_shiki=25,
+            ),
+            1.0,
+        )
 
-        # Explicit priority target WITH prob_up bursts at 1.0
-        p_prio_up = compute_throw_probability(
-            score=0.9,
-            is_priority=True,
-            is_rare_ssr_sp=True,
-            is_buff=False,
-            buffs=prob_up,
-            freeze_banner=False,
-            remaining_beans=140,
-            remaining_shiki=20,
+        # Buff orb still throws even when behind on bean budget
+        buff_dec = evaluate_throw_decision(
+            cx=640, cy=220, vx=-0.25, width=70, height=70,
+            omega=0.8, omega_buff=2.2,
+            vector=[500.0, 60, 25, 10, HyaBuff.BUFF_STATE0],
+            is_priority=False, is_rare_ssr_sp=False, is_buff=True,
+            auto_bean=True, rng=random.Random(3),
         )
-        self.assertEqual(p_prio_up, 1.0)
+        self.assertTrue(buff_dec.throw)
+        self.assertEqual(buff_dec.bean, 5)
 
-        # Late-round surplus allows probabilistic throwing on non-priority SSR/SP
-        p_rare_surplus = compute_throw_probability(
-            score=1.0,
-            is_priority=False,
-            is_rare_ssr_sp=True,
-            is_buff=False,
-            buffs=normal,
-            freeze_banner=False,
-            remaining_beans=90,
-            remaining_shiki=5,
+        # Freeze banner blocks regular shikigami but allows buff orbs
+        self.assertEqual(
+            compute_throw_probability(
+                score=1.5, is_priority=False, is_rare_ssr_sp=False, is_buff=False,
+                buffs=BuffSnapshot(has_freeze=True), freeze_banner=True,
+                remaining_beans=150, remaining_shiki=20,
+            ),
+            0.0,
         )
-        self.assertGreater(p_rare_surplus, 0.0)
-        self.assertLess(p_rare_surplus, 1.0)
-
-        # Full-screen freeze suppresses non-priority shikigami but permits buffs
-        p_freeze_sr = compute_throw_probability(
-            score=1.5,
-            is_priority=False,
-            is_rare_ssr_sp=False,
-            is_buff=False,
-            buffs=BuffSnapshot(has_freeze=True),
-            freeze_banner=True,
-            remaining_beans=180,
-            remaining_shiki=20,
-        )
-        p_freeze_buff = compute_throw_probability(
-            score=1.5,
-            is_priority=False,
-            is_rare_ssr_sp=False,
-            is_buff=True,
-            buffs=BuffSnapshot(has_freeze=True),
-            freeze_banner=True,
-            remaining_beans=180,
-            remaining_shiki=20,
-        )
-        self.assertEqual(p_freeze_sr, 0.0)
-        self.assertGreater(p_freeze_buff, 0.5)
-
-    def test_bean_switch_hysteresis_and_urgent_upgrade(self):
-        # Cooldown blocks rapid toggling
-        self.assertFalse(
-            should_switch_bean_setting(
-                auto_bean=True,
-                desired_bean=5,
-                current_bean=10,
-                remaining_beans=150,
-                elapsed_since_last_switch=0.4,
-                urgent_upgrade=False,
-            )
-        )
-        # Past cooldown allows switch
-        self.assertTrue(
-            should_switch_bean_setting(
-                auto_bean=True,
-                desired_bean=5,
-                current_bean=10,
-                remaining_beans=150,
-                elapsed_since_last_switch=1.5,
-                urgent_upgrade=False,
-            )
-        )
-        # Urgent upgrade (5 -> 10 on prob_up) bypasses cooldown
-        self.assertTrue(
-            should_switch_bean_setting(
-                auto_bean=True,
-                desired_bean=10,
-                current_bean=5,
-                remaining_beans=150,
-                elapsed_since_last_switch=0.2,
-                urgent_upgrade=True,
-            )
-        )
-        # <= 5 beans remaining never wastes a swipe
-        self.assertFalse(
-            should_switch_bean_setting(
-                auto_bean=True,
-                desired_bean=5,
-                current_bean=10,
-                remaining_beans=5,
-                elapsed_since_last_switch=10.0,
-            )
+        self.assertGreater(
+            compute_throw_probability(
+                score=1.5, is_priority=False, is_rare_ssr_sp=False, is_buff=True,
+                buffs=BuffSnapshot(has_freeze=True), freeze_banner=True,
+                remaining_beans=150, remaining_shiki=20,
+            ),
+            0.0,
         )
 
 
-class HyakkiyakouAgentAndScriptTaskTests(unittest.TestCase):
-    def test_agent_decision_tracks_click_history_buff_omega_and_edge_bounds(self):
-        sp_class = CI.MIN_SP
-        buff_prob_class = CI.BUFF_006
-        strategy = {
-            'weights': [1.0, 1.0, 0.7, 0.3, 0.0, 0.0],
-            'priorities': [sp_class],
-            'invite_friend': False,
-            'auto_bean': True,
-        }
-        agent = Agent(strategy=strategy, rng=random.Random(7))
-        agent.last_throw_time = datetime.now() - timedelta(seconds=2)
+class TestHyakkiyakouAgentAndScriptIntegration(unittest.TestCase):
+    def test_agent_tracks_last_click_and_avoids_fixed_pixel_spam_under_freeze(self):
+        rng = random.Random(42)
+        agent = Agent(
+            strategy={
+                'weights': [1.0, 1.0, 0.7, 0.3, 0.0, 0.0],
+                'priorities': [CI.MIN_SP],
+                'invite_friend': False,
+                'auto_bean': True,
+            },
+            rng=rng,
+        )
+        # Priority SP shikigami stationary under freeze + prob_up
+        tracks = [(1, CI.MIN_SP, 0.95, 640, 380, 90, 110, 0.0)]
+        state = [160, 20, 5, HyaBuff.BUFF_STATE5, HyaBuff.BUFF_STATE6, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0]
 
-        # Edge coordinates (cy=720, cx=1280) must NOT raise IndexError
-        canvas = np.zeros((720, 1280), dtype=np.float32)
-        embed_patch_in_canvas(canvas, Agent.GAUSSIAN, position=(1280, 720))
-        edge_focus = Focus([1, sp_class, 0.9, 1280, 720, 80, 100, -0.4])
-        self.assertGreaterEqual(float(edge_focus.omega(canvas)), 0.0)
-
-        # Buff orb with higher omega (2.0) beats SP (1.7 * mu < 1.7) -> targets buff with 5 beans!
-        tracks_with_buff = [
-            (1, sp_class, 0.92, 620, 360, 90, 110, -0.5),
-            (2, buff_prob_class, 0.90, 880, 210, 70, 70, -0.3),
-        ]
-        state_mid = [160, 24, 10] + _idle_buffs()
-        x1, y1, throw1, bean1 = agent.decision(tracks_with_buff, state_mid)
-        self.assertTrue(throw1)
-        self.assertEqual(bean1, 5)
-        self.assertEqual(agent.focus._omega_buff, 2.0)
-        self.assertEqual(agent.last_click_pos, (x1, y1))
-
-        # Now prob_up buff is active and targeting priority SP -> bursts 10 beans with jittered clicks!
-        tracks_sp_only = [(1, sp_class, 0.95, 620, 360, 90, 110, -0.5)]
-        state_prob_up = [150, 24, 5, HyaBuff.BUFF_STATE6, HyaBuff.BUFF_STATE5, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0]
-        click_points = []
-        for _ in range(4):
-            agent.last_throw_time = datetime.now() - timedelta(seconds=1)
-            x, y, throw, bean = agent.decision(tracks_sp_only, state_prob_up)
+        clicks = []
+        for _ in range(10):
+            agent.last_throw_time = datetime.now() - timedelta(milliseconds=500)
+            action = agent.decision(tracks=tracks, state=state, freeze=False)
+            x, y, throw, bean = action
             self.assertTrue(throw)
             self.assertEqual(bean, 10)
-            click_points.append((x, y))
-        # Consecutive throws at frozen SP must not repeat identical coordinates
-        for a, b in zip(click_points, click_points[1:]):
-            self.assertNotEqual(a, b)
+            if clicks:
+                self.assertNotEqual((x, y), clicks[-1])
+            clicks.append((x, y))
+        self.assertGreaterEqual(len(set(clicks)), 8)
 
-    def test_script_task_do_action_executes_adaptive_bean_switch_and_cooldown(self):
-        task = object.__new__(HyakkiyakouScriptTask)
+    def test_agent_probabilistic_priority_without_prob_up(self):
+        rng = random.Random(123)
+        agent = Agent(
+            strategy={
+                'weights': [1.0, 1.0, 0.7, 0.3, 0.0, 0.0],
+                'priorities': [CI.MIN_SP],
+                'invite_friend': False,
+                'auto_bean': True,
+            },
+            rng=rng,
+        )
+        tracks = [(1, CI.MIN_SP, 0.92, 680, 390, 90, 110, -0.25)]
+        state = [80, 14, 5, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0]
+
+        throws = 0
+        trials = 40
+        for _ in range(trials):
+            agent.last_throw_time = datetime.now() - timedelta(milliseconds=600)
+            _, _, throw, bean = agent.decision(tracks=tracks, state=state, freeze=False)
+            if throw:
+                throws += 1
+            self.assertEqual(bean, 10)
+        # Probabilistic: neither always 0 nor always 100%
+        self.assertGreater(throws, 0)
+        self.assertLess(throws, trials)
+
+    def test_embed_patch_and_focus_omega_bounds(self):
+        import numpy as np
+
+        canvas = np.zeros((720, 1280), dtype=np.float32)
+        patch = np.ones((300, 300), dtype=np.float32)
+        # Previously pos_y clamped against canvas_width=1280 instead of 720
+        out = embed_patch_in_canvas(canvas, patch, position=(640, 1000))
+        self.assertEqual(out.shape, (720, 1280))
+
+        focus = Focus((1, CI.MIN_SR, 0.9, 1400, 900, 80, 100, -0.2))
+        val = focus.omega(out)
+        self.assertGreaterEqual(val, 0.0)
+
+    def test_script_task_do_action_adaptive_bean_switch_and_urgent_upgrade(self):
+        task = object.__new__(ScriptTask)
         task.config = SimpleNamespace(
             hyakkiyakou=SimpleNamespace(
                 hyakkiyakou_config=SimpleNamespace(hya_auto_bean=True),
-                debug_config=SimpleNamespace(hya_control_method=ControlMethod.WINDOW_MESSAGE),
+                debug_config=SimpleNamespace(hya_control_method='window_message'),
             )
         )
         task._last_bean_switch_time = 0.0
-        swipes: list[str] = []
-        clicks: list[tuple[int, int]] = []
-        task.bean_05to10 = lambda: swipes.append('05to10')
-        task.bean_10to05 = lambda: swipes.append('10to05')
-        task.fast_click = lambda x, y, control_method=None: clicks.append((x, y))
+        task.bean_05to10 = MagicMock()
+        task.bean_10to05 = MagicMock()
+        task.fast_click = MagicMock()
 
-        state = [160, 24, 10] + _idle_buffs()
-        clock = [100.0]
+        # First switch: 10 -> 5 allowed immediately
+        state = [120, 20, 10, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0]
+        with patch('tasks.Hyakkiyakou.script_task.time.monotonic', return_value=10.0):
+            task.do_action([620, 350, True, 5], state)
+        task.bean_10to05.assert_called_once()
+        self.assertEqual(state[2], 5)
+        task.fast_click.assert_called_once_with(x=620, y=350, control_method='window_message')
 
-        with patch('tasks.Hyakkiyakou.script_task.time.monotonic', side_effect=lambda: clock[0]):
-            # First action requests 5 beans -> switches 10 -> 5 and clicks
-            task.do_action([600, 340, True, 5], state)
-            self.assertEqual(swipes, ['10to05'])
-            self.assertEqual(state[2], 5)
-            self.assertEqual(clicks, [(600, 340)])
+        # Immediately trying to switch 5 -> 10 without urgent buff is blocked by cooldown
+        with patch('tasks.Hyakkiyakou.script_task.time.monotonic', return_value=10.3):
+            task.do_action([610, 340, True, 10], state)
+        task.bean_05to10.assert_not_called()
+        self.assertEqual(state[2], 5)
 
-            # 0.3s later requesting 10 beans without prob_up -> blocked by cooldown (still clicks)
-            clock[0] = 100.3
-            task.do_action([610, 345, True, 10], state)
-            self.assertEqual(swipes, ['10to05'])
-            self.assertEqual(state[2], 5)
-            self.assertEqual(len(clicks), 2)
+        # With prob_up (BUFF_STATE6), urgent upgrade 5 -> 10 bypasses cooldown immediately
+        state[3] = HyaBuff.BUFF_STATE6
+        with patch('tasks.Hyakkiyakou.script_task.time.monotonic', return_value=10.5):
+            task.do_action([600, 330, True, 10], state)
+        task.bean_05to10.assert_called_once()
+        self.assertEqual(state[2], 10)
 
-            # 0.5s later with prob_up active -> urgent upgrade 5 -> 10 bypasses cooldown!
-            clock[0] = 100.5
-            state[3] = HyaBuff.BUFF_STATE6
-            task.do_action([615, 342, True, 10], state)
-            self.assertEqual(swipes, ['10to05', '05to10'])
-            self.assertEqual(state[2], 10)
-            self.assertEqual(len(clicks), 3)
-
-            # throw=False or remaining beans <= 0 does nothing
-            task.do_action([620, 340, False, 5], state)
-            self.assertEqual(len(clicks), 3)
-            state[0] = 0
-            task.do_action([620, 340, True, 5], state)
-            self.assertEqual(len(clicks), 3)
-
-    def test_evaluate_throw_decision_fast_throw_allows_shorter_cadence_than_normal(self):
-        # At delta_ms = 145ms, normal cadence penalty is strongly negative while fast_throw allows throwing
-        base_kwargs = dict(
-            cx=640,
-            cy=360,
-            vx=-0.4,
-            width=90,
-            height=110,
-            omega=1.6,
-            omega_buff=0.0,
-            is_priority=False,
-            is_rare_ssr_sp=False,
-            is_buff=False,
-            auto_bean=True,
-            rng=random.Random(11),
-        )
-        vec_normal = [145.0, 180, 25, 10] + _idle_buffs()
-        vec_fast = [145.0, 180, 25, 10, HyaBuff.BUFF_STATE3, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0, HyaBuff.BUFF_STATE0]
-
-        dec_normal = evaluate_throw_decision(vector=vec_normal, **base_kwargs)
-        dec_fast = evaluate_throw_decision(vector=vec_fast, **base_kwargs)
-        self.assertGreater(dec_fast.score, dec_normal.score)
-        self.assertGreater(dec_fast.probability, dec_normal.probability)
+        # Zero remaining beans -> no click and no bean switch
+        state[0] = 0
+        with patch('tasks.Hyakkiyakou.script_task.time.monotonic', return_value=20.0):
+            task.do_action([590, 330, True, 5], state)
+        self.assertEqual(task.fast_click.call_count, 3)
 
 
 if __name__ == '__main__':

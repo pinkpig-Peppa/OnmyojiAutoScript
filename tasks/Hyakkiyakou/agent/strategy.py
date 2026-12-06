@@ -118,10 +118,11 @@ def compute_horizontal_lead(
 
     # Add gentle directional anchor bias for walking shikigami (which normally move right -> left)
     if not is_buff and width > 0:
+        anchor_scale = velocity_scale * throw_speed_scale
         if vx_val > 0.05:
-            lead += 0.16 * width * velocity_scale
+            lead += 0.16 * width * anchor_scale
         else:
-            lead -= 0.18 * width * velocity_scale
+            lead -= 0.18 * width * anchor_scale
 
     return _clamp(lead, -MAX_LEAD_PX, MAX_LEAD_PX)
 
@@ -346,7 +347,15 @@ def evaluate_throw_decision(
     active_omega = max(float(omega), float(omega_buff))
     tau = compute_throw_cadence_penalty(delta_ms, buffs)
     upsilon_raw = (remaining_beans / 250.0) - (remaining_shiki / 35.0)
-    upsilon = 100.0 * (upsilon_raw ** 2 if upsilon_raw > 0 else -(upsilon_raw ** 2))
+    upsilon = _clamp(
+        100.0 * (upsilon_raw ** 2 if upsilon_raw > 0 else -(upsilon_raw ** 2)),
+        -3.0,
+        3.0,
+    )
+    if is_buff:
+        upsilon = max(upsilon, -0.5)
+    elif is_priority and (buffs.has_prob_up or buffs.has_friend_up):
+        upsilon = max(upsilon, -0.8)
     pos_bonus = compute_position_bonus(cx, is_buff=is_buff)
     score = active_omega + tau + upsilon + pos_bonus - 0.6
 

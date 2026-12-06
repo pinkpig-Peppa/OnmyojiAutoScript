@@ -118,8 +118,8 @@ class Agent:
     @classmethod
     def argmax_gamma(cls, z: np.ndarray, tracks: list[tuple]) -> Focus:
         max_y, max_x = np.unravel_index(np.argmax(z), z.shape)
-        max_variance = 2000
-        max_index = -1
+        max_variance = float('inf')
+        max_index = 0
         for index, track in enumerate(tracks):
             _id, _class, _conf, _cx, _cy, _w, _h, _v = track
             variance = (max_x - _cx)**2 + (max_y - _cy)**2
