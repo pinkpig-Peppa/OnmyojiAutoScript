@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import re
 
-from module.exception import TaskRecoveryFailed
+from module.device.escape_popup import network_disconnect_confirm_point
+from module.exception import GameNotRunningError, TaskRecoveryFailed
 from module.logger import logger
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main
@@ -56,6 +57,8 @@ def prepare(config, device, config_name: str, command: str) -> str:
     task = GameUi(config=config, device=device)
     task._isolated_recovery_navigation = True
     destination = task.navigator.resolve_page(page_main)
+    if network_disconnect_confirm_point(getattr(device, 'image', None)) is not None:
+        raise GameNotRunningError('Game server disconnected; reconnect required')
     # Home takes priority even when the failed page itself was home.
     # Verify before resetting progress; never reset on a guessed/one-frame home.
     if task.match_page_once(destination):
@@ -188,6 +191,8 @@ def confirm_switch_home(config, device, config_name: str) -> bool:
     destination = task.navigator.resolve_page(page_main)
     for _ in range(2):
         device.screenshot()
+        if network_disconnect_confirm_point(getattr(device, 'image', None)) is not None:
+            return False
         if not task.match_page_once(destination):
             return False
     write_switch(config_name, {'task': '', 'home_verified': True})
@@ -215,6 +220,8 @@ def prepare_switch(config, device, config_name: str) -> bool:
         device.screenshot()
         task._seen_escape_generation = getattr(device, '_escape_generation', 0)
         from module.device.escape_popup import battle_exit_confirm_point, game_exit_cancel_point
+        if network_disconnect_confirm_point(device.image) is not None:
+            raise GameNotRunningError('Game server disconnected; reconnect required')
         for detect, name in (
             (game_exit_cancel_point, 'EXIT_GAME_CANCEL'),
             (battle_exit_confirm_point, 'ESC_EXIT_BATTLE_CONFIRM'),

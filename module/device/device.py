@@ -230,6 +230,9 @@ class Device(DesktopDevice, Platform, Screenshot, Control, AppControl):
             raise GameNotRunningError('Client dropped back to login')
         if not self.app_is_running():
             raise GameNotRunningError('Game died')
+        from module.device.escape_popup import network_disconnect_confirm_point
+        if network_disconnect_confirm_point(getattr(self, 'image', None)) is not None:
+            raise GameNotRunningError('Game server disconnected; reconnect required')
         if self._escape_attempts >= 3:
             raise TaskRecoveryFailed(f'ESC recovery failed after 3 attempts: {reason}')
         learning = getattr(self, '_error_learning', None)

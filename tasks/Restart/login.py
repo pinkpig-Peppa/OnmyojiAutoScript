@@ -3,7 +3,13 @@
 # github https://github.com/runhey
 import random
 from module.base.timer import Timer
-from module.exception import RequestHumanTakeover, GameTooManyClickError, GameStuckError
+from module.device.escape_popup import network_disconnect_confirm_point
+from module.exception import (
+    GameNotRunningError,
+    GameStuckError,
+    GameTooManyClickError,
+    RequestHumanTakeover,
+)
 from module.logger import logger
 from tasks.Restart.assets import RestartAssets
 from tasks.GameUi.assets import GameUiAssets
@@ -13,6 +19,8 @@ import time
 
 # 登录期间 MPay 弹窗「关掉又重弹」的容忍上限，超过说明回车已走不出去，交 Restart 重建
 DESKTOP_MPAY_CLOSE_LIMIT = 5
+# 登录期间断线重连弹窗连续出现的容忍上限，超过交 app_handle_login 重启客户端
+NETWORK_DISCONNECT_CLOSE_LIMIT = 5
 
 
 class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
@@ -37,6 +45,8 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
         login_success = False
         # 本次登录已处理过的 MPay 弹窗次数，用于给「关掉又重弹」封顶
         popup_handled = 0
+        disconnect_handled = 0
+        disconnect_timer = Timer(2)
 
         def handle_desktop_login_popup() -> bool:
             """登录期间处理 MPay 弹窗，返回是否刚关闭了弹窗。
@@ -71,6 +81,21 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
             self.device.screenshot()
             # 截图与窗口枚举有竞态，截图后再查一次，避免刚出现的 MPay 进入图像识别
             if handle_desktop_login_popup():
+                continue
+            disconnect_point = network_disconnect_confirm_point(self.device.image)
+            if disconnect_point is not None:
+                if disconnect_timer.reached():
+                    disconnect_handled += 1
+                    if disconnect_handled > NETWORK_DISCONNECT_CLOSE_LIMIT:
+                        raise GameStuckError(
+                            f'Network disconnect dialog reappeared more than {NETWORK_DISCONNECT_CLOSE_LIMIT} times'
+                        )
+                    logger.warning(
+                        f'Login detected server disconnect dialog '
+                        f'({disconnect_handled}/{NETWORK_DISCONNECT_CLOSE_LIMIT}); click confirm to reconnect'
+                    )
+                    self.device.click(*disconnect_point, control_name='NETWORK_DISCONNECT_CONFIRM')
+                    disconnect_timer.reset()
                 continue
             # https://github.com/runhey/OnmyojiAutoScript/pull/1761
             if not self.device.check_screen_size_sample():
@@ -199,7 +224,7 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
                 if self.config.restart.harvest_config.enable:
                     self.harvest()
                 return True
-            except (GameTooManyClickError, GameStuckError) as e:
+            except (GameNotRunningError, GameTooManyClickError, GameStuckError) as e:
                 logger.warning(e)
                 self.device.app_stop()
                 self.device.app_start()
@@ -220,6 +245,9 @@ class LoginHandler(BaseTask, RestartAssets, GameUiAssets, GeneralBuffAssets):
         courtyard_affairs_done = False  # 庭院事务只执行一次
         while 1:
             self.device.screenshot()
+            if network_disconnect_confirm_point(self.device.image) is not None:
+                logger.warning('Server disconnect dialog detected during harvest; restart login')
+                raise GameNotRunningError('Game server disconnected during harvest; reconnect required')
             # https://github.com/runhey/OnmyojiAutoScript/pull/1761
             if not self.device.check_screen_size_sample():
                 continue

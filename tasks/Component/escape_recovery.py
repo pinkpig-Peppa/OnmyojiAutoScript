@@ -1,8 +1,12 @@
 """Refresh page identity after ESC, without replaying a completed or stale task stage."""
 from time import monotonic
 
-from module.device.escape_popup import battle_exit_confirm_point, game_exit_cancel_point
-from module.exception import TaskRecoveryFailed
+from module.device.escape_popup import (
+    battle_exit_confirm_point,
+    game_exit_cancel_point,
+    network_disconnect_confirm_point,
+)
+from module.exception import GameNotRunningError, TaskRecoveryFailed
 from module.logger import logger
 
 
@@ -46,6 +50,9 @@ def handle_escape_recovery(task):
                         raise TaskRecoveryFailed('ESC recovery exit-game cancel input was blocked')
                     cancelled_generation = device._escape_generation
                 continue
+            if network_disconnect_confirm_point(device.image) is not None:
+                logger.warning('ESC recovery: game server disconnected dialog detected; trigger Restart')
+                raise GameNotRunningError('Game server disconnected; reconnect required')
             learning = getattr(device, '_error_learning', None)
             plan = learning.plan if learning is not None else None
             task._seen_escape_generation = device._escape_generation
