@@ -16,14 +16,20 @@ import numpy as np
 from module.base.timer import Timer
 from module.device.control import Control
 from module.device.device import Device
-from module.device.escape_popup import battle_exit_confirm_point, game_exit_cancel_point
-from module.exception import GameNotRunningError, GameTooManyClickError, TaskRecoveryFailed
+from module.device.escape_popup import (
+    battle_exit_confirm_point,
+    game_exit_cancel_point,
+    network_disconnect_confirm_point,
+)
+from module.exception import GameNotRunningError, GameStuckError, GameTooManyClickError, TaskRecoveryFailed
 import module.script.failed_task_recovery as recovery
 from module.script.task_completion import TaskCompletionGate
 from script import Script
+from tasks.base_task import BaseTask
 from tasks.Component.escape_recovery import handle_escape_recovery
 from tasks.GameUi.navigator import GameUi
 from tasks.GameUi.recovery_exit import ASSETS as RECOVERY_EXIT_ASSETS, click_exit, exit_point
+from tasks.Restart.login import LoginHandler, NETWORK_DISCONNECT_CLOSE_LIMIT
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +108,42 @@ class EscapePopupAndRecoveryExitTests(unittest.TestCase):
         dev2.click.assert_called_once()
         self.assertEqual(task2.screenshot.call_count, 2)
 
+    def _disconnect_frame(self, scale: float = 1.0):
+        asset = ROOT / 'tasks' / 'GlobalGame' / 'gg' / 'gg_network_error.png'
+        dialog = cv2.imdecode(np.frombuffer(asset.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        dialog = cv2.cvtColor(dialog, cv2.COLOR_BGR2RGB)
+        frame = np.full((720, 1280, 3), 25, np.uint8)
+        dh, dw = dialog.shape[:2]
+        frame[253:253 + dh, 430:430 + dw] = dialog
+        if abs(scale - 1.0) > 1e-3:
+            frame = cv2.resize(frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        return frame
+
+    def test_network_disconnect_dialog_requires_text_and_confirm_button_across_scales(self):
+        for scale in (0.75, 1.0, 1.5):
+            frame = self._disconnect_frame(scale)
+            point = network_disconnect_confirm_point(frame)
+            self.assertIsNotNone(point)
+            self.assertLess(abs(point[0] - round(641 * scale)), 4)
+            self.assertLess(abs(point[1] - round(403 * scale)), 4)
+
+        self.assertIsNone(network_disconnect_confirm_point(None))
+        self.assertIsNone(network_disconnect_confirm_point(np.zeros((720, 1280, 3), np.uint8)))
+        self.assertIsNone(network_disconnect_confirm_point(np.zeros((200, 300, 3), np.uint8)))
+
+        base = self._disconnect_frame(1.0)
+        altered_text = base.copy()
+        altered_text[253 + 52:253 + 92, 430 + 4:430 + 412] = (197, 178, 151)
+        altered_text[253 + 62:253 + 82, 430 + 140:430 + 270] = (40, 35, 30)
+        self.assertIsNone(network_disconnect_confirm_point(altered_text))
+
+        no_button = base.copy()
+        no_button[253 + 114:253 + 190, 430 + 136:430 + 286] = (197, 178, 151)
+        self.assertIsNone(network_disconnect_confirm_point(no_button))
+
+        dimmed = (base // 3).astype(np.uint8)
+        self.assertIsNone(network_disconnect_confirm_point(dimmed))
+
 
 def _make_device_stub(is_desktop: bool = False):
     d = Device.__new__(Device)
@@ -149,6 +191,31 @@ class DeviceEscapeRecoveryAndDesktopTests(unittest.TestCase):
         with self.assertRaises(GameNotRunningError):
             d2.recover_by_escape('stuck')
         d2.press_escape.assert_not_called()
+
+        asset = ROOT / 'tasks' / 'GlobalGame' / 'gg' / 'gg_network_error.png'
+        dialog = cv2.cvtColor(
+            cv2.imdecode(np.frombuffer(asset.read_bytes(), np.uint8), cv2.IMREAD_COLOR),
+            cv2.COLOR_BGR2RGB,
+        )
+        disconnect_frame = np.full((720, 1280, 3), 25, np.uint8)
+        disconnect_frame[253:253 + dialog.shape[0], 430:430 + dialog.shape[1]] = dialog
+
+        d3 = _make_device_stub(is_desktop=False)
+        d3.image = disconnect_frame
+        with self.assertRaises(GameNotRunningError):
+            d3.recover_by_escape('stuck')
+        d3.press_escape.assert_not_called()
+
+        task = BaseTask.__new__(BaseTask)
+        task.device = SimpleNamespace(
+            image=disconnect_frame,
+            screenshot=Mock(return_value=disconnect_frame),
+            click=Mock(),
+        )
+        task._burst = Mock()
+        with self.assertRaises(GameNotRunningError):
+            task.screenshot()
+        task._burst.assert_not_called()
 
     def test_press_escape_routes_emulator_to_adb_and_desktop_to_window_message(self):
         for method in ('ADB', 'minitouch', 'uiautomator2', 'window_message'):
@@ -290,6 +357,51 @@ class HandleEscapeRecoveryTests(unittest.TestCase):
                     task.device.click_record_clear.assert_called_once()
             self.assertFalse(task.device._recovery_handling)
 
+    def test_disconnect_dialog_immediately_raises_game_not_running_and_releases_flag(self):
+        task, state, fake_mod = self._make_recovery_task(page_key_result=None)
+        with patch.dict(sys.modules, {'tasks.GameUi.game_ui': fake_mod}), \
+             patch('tasks.Component.escape_recovery.monotonic', side_effect=lambda: state['now']), \
+             patch('tasks.Component.escape_recovery.game_exit_cancel_point', return_value=None), \
+             patch('tasks.Component.escape_recovery.network_disconnect_confirm_point', return_value=(641, 403)), \
+             patch('tasks.Component.escape_recovery.battle_exit_confirm_point', return_value=None):
+            with self.assertRaises(GameNotRunningError):
+                handle_escape_recovery(task)
+        self.assertEqual(state['screenshots'], 1)
+        self.assertFalse(task.device._recovery_handling)
+
+    def test_login_handler_clicks_disconnect_confirm_and_caps_repeats(self):
+        handler = LoginHandler.__new__(LoginHandler)
+        handler.device = SimpleNamespace(
+            is_desktop=False,
+            image=np.zeros((720, 1280, 3), np.uint8),
+            stuck_record_add=Mock(),
+            stuck_record_clear=Mock(),
+            click_record_clear=Mock(),
+            screenshot=Mock(),
+            get_orientation=Mock(),
+            check_screen_size_sample=Mock(return_value=True),
+            click=Mock(return_value=True),
+            app_stop=Mock(),
+            app_start=Mock(),
+        )
+        handler.config = SimpleNamespace(restart=SimpleNamespace(harvest_config=SimpleNamespace(enable=False)))
+        handler._burst = Mock()
+
+        with patch('tasks.Restart.login.network_disconnect_confirm_point', return_value=(641, 403)), \
+             patch('tasks.Restart.login.Timer.reached', return_value=True):
+            with self.assertRaises(GameStuckError):
+                handler._app_handle_login()
+        self.assertEqual(handler.device.click.call_count, NETWORK_DISCONNECT_CLOSE_LIMIT)
+        handler.device.click.assert_called_with(641, 403, control_name='NETWORK_DISCONNECT_CONFIRM')
+
+        # app_handle_login catches GameNotRunningError and retries restart cleanly.
+        handler.device.app_stop.reset_mock()
+        handler.device.app_start.reset_mock()
+        handler._app_handle_login = Mock(side_effect=[GameNotRunningError('disconnected'), True])
+        self.assertTrue(handler.app_handle_login())
+        handler.device.app_stop.assert_called_once()
+        handler.device.app_start.assert_called_once()
+
 
 class FailedTaskRecoveryAndSwitchTests(unittest.TestCase):
     def setUp(self):
@@ -388,6 +500,92 @@ class FailedTaskRecoveryAndSwitchTests(unittest.TestCase):
             self.assertEqual(script._ensure_failed_task_switch_ready('FrogBoss'), (False, False))
             recovery.write_switch('oas1', {'task': 'SoulsTidy'})
             self.assertEqual(script._ensure_failed_task_switch_ready('FrogBoss'), (False, True))
+
+    def test_switch_guard_schedules_restart_on_disconnect_and_refreshes_expired_backoff(self):
+        script = Script.__new__(Script)
+        script.config_name = 'oas1'
+        script.config = SimpleNamespace(
+            notifier=SimpleNamespace(push=Mock()),
+            script=SimpleNamespace(error=SimpleNamespace(error_repeated=False)),
+            task_call=Mock(),
+        )
+        script.device = self.device
+        script.failure_record = {}
+        script._task_failure_deadlines = {}
+        script._last_failure_scheduled = None
+        script._force_restart = False
+        script.completion_gate = TaskCompletionGate(Path(self.tmp.name) / 'gate2.json')
+        script.wait_until = Mock(return_value=True)
+
+        # Disconnect during prepare_switch schedules forced Restart without burning GotoMain strikes.
+        recovery.write_switch('oas1', {'task': 'Exploration'})
+        with patch.object(recovery, 'prepare_switch', side_effect=GameNotRunningError('disconnected')):
+            self.assertEqual(script._ensure_failed_task_switch_ready('RealmRaid'), (False, False))
+        script.config.task_call.assert_called_once_with('Restart')
+        self.assertTrue(script._force_restart)
+        self.assertEqual(script.failure_record.get('GotoMain', 0), 0)
+        script.wait_until.assert_not_called()
+
+        # Stale expired _last_failure_scheduled from prior GotoMain backoff must NOT be reused.
+        expired = datetime.now().replace(microsecond=0) - timedelta(minutes=1)
+        script._last_failure_scheduled = ('GotoMain', expired)
+        recovery.write_switch('oas1', {'task': 'Exploration'})
+        before_call = datetime.now().replace(microsecond=0)
+        with patch.object(recovery, 'prepare_switch', side_effect=TaskRecoveryFailed('still stuck')):
+            self.assertEqual(script._ensure_failed_task_switch_ready('RealmRaid'), (False, False))
+        waited = script.wait_until.call_args.args[0]
+        self.assertGreaterEqual(waited, before_call + timedelta(minutes=4, seconds=58))
+        self.assertGreater(waited, expired)
+
+    def test_script_run_game_not_running_forces_restart_for_business_task_but_fails_for_restart(self):
+        class _RaisingTask:
+            def __init__(self, config, device):
+                self.config = config
+                self.device = device
+
+            def run(self):
+                raise GameNotRunningError('Game server disconnected; reconnect required')
+
+        fake_module = SimpleNamespace(ScriptTask=_RaisingTask)
+        for command, expected_return, expected_force in (
+            ('Exploration', True, True),
+            ('Restart', False, False),
+        ):
+            script = Script.__new__(Script)
+            script.config_name = 'oas1'
+            script.config = SimpleNamespace(
+                task_call=Mock(),
+                script=SimpleNamespace(device=SimpleNamespace(serial='127.0.0.1:16480')),
+            )
+            script.device = SimpleNamespace(
+                screenshot=Mock(return_value=np.zeros((720, 1280, 3), np.uint8)),
+                reset_task_recovery=Mock(),
+                _escape_generation=0,
+            )
+            script._emulator_down = False
+            script._force_restart = False
+            script._last_failure_scheduled = None
+            script.instance_guard = None
+            script.daily_stats = None
+            script.anti_ban_guard = None
+            script._try_acquire_queue_token = Mock(return_value=True)
+            script._finish_error_learning = Mock()
+            script._ensure_task_buffs_closed = Mock()
+            script.exception_handler = Mock()
+            script._defer_failed_task = Mock()
+            script._finalize_task_daily_stats = Mock()
+
+            with patch('script.load_module', return_value=fake_module), \
+                 patch('module.script.failed_task_recovery.prepare', return_value='normal'), \
+                 patch('module.script.failed_task_recovery.clear'):
+                result = script.run(command)
+            self.assertEqual(result, expected_return)
+            self.assertEqual(script._force_restart, expected_force)
+            script.config.task_call.assert_called_once_with('Restart')
+            if command == 'Restart':
+                script._defer_failed_task.assert_called_once_with('Restart')
+            else:
+                script._defer_failed_task.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -1177,6 +1177,9 @@ class GameUi(BaseTask, GameUiAssets):
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
         if self.device.app_lost_login():
             raise GameNotRunningError('Client dropped back to login')
+        from module.device.escape_popup import network_disconnect_confirm_point
+        if network_disconnect_confirm_point(getattr(self.device, 'image', None)) is not None:
+            raise GameNotRunningError('Game server disconnected; reconnect required')
 
         # 庭院镜头严重偏左/偏右且底部卷轴收起时，page_main 可能整体失配；
         # 在触发 ESC 退出弹窗前，优先检测庭院线索并执行卷轴展开与水平轻扫复位。

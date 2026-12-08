@@ -25,7 +25,7 @@ from module.base.timer import Timer
 from module.config.config import Config
 from module.device.confirm_retry import click_confirm_once
 from module.device.device import Device
-from module.exception import ScriptError, TaskEnd, TaskRecoveryFailed
+from module.exception import GameNotRunningError, ScriptError, TaskEnd, TaskRecoveryFailed
 from module.logger import logger
 from module.ocr.base_ocr import OcrMode
 
@@ -452,26 +452,25 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         :return:
         """
         self.device.screenshot()
-        from module.device.escape_popup import game_exit_cancel_point
+        from module.device.escape_popup import (
+            game_exit_cancel_point,
+            network_disconnect_confirm_point,
+        )
         from tasks.Component.escape_recovery import handle_escape_recovery
         cancel_point = game_exit_cancel_point(self.device.image)
         if cancel_point is not None:
             logger.warning('Cancel exit-game dialog before task page matching')
             self.device.click(*cancel_point, control_check=False, control_name='EXIT_GAME_CANCEL')
             self.device.screenshot()
+        if network_disconnect_confirm_point(self.device.image) is not None:
+            logger.warning('Game server disconnected dialog detected; trigger Restart recovery')
+            raise GameNotRunningError('Game server disconnected; reconnect required')
         handle_escape_recovery(self)
         # 判断勾协
         self._burst()
 
-        # # 判断网络异常
-        # if self.appear(self.I_NETWORK_ABNORMAL):
-        #     logger.warning(f"Network abnormal")
-        #     raise GameStuckError
-        #
-        # # 判断网络错误
-        # if self.appear(self.I_NETWORK_ERROR):
-        #     logger.warning(f"Network error")
-        #     raise GameStuckError
+        # 注：短暂的“正在连接......”(I_NETWORK_ABNORMAL) 属于网络波动过渡提示，不立即中断任务；
+        # 强制断线弹窗“已断开游戏服务器，需要重新连接”已由上方 network_disconnect_confirm_point 拦截。
 
         return self.device.image
 

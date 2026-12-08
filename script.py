@@ -580,7 +580,8 @@ class Script:
             return None
         previous = getattr(self, '_last_failure_scheduled', None)
         if previous is not None and previous[0] == command:
-            return previous[1]
+            if previous[1] is None or previous[1] > datetime.now():
+                return previous[1]
         gate = getattr(self, 'completion_gate', None)
         deadlines = getattr(self, '_task_failure_deadlines', None)
         if deadlines is None:
@@ -698,9 +699,20 @@ class Script:
                     write_switch(profile, state)
                 self.wait_until(retry_time)
                 return False, False
+        self._last_failure_scheduled = None
         try:
             if prepare_switch(self.config, self.device, profile) is not True:
                 raise RuntimeError('Task switch home was not verified')
+        except (GameNotRunningError, GameStuckError) as error:
+            logger.warning(
+                f'Game unavailable while leaving failed task `{state["task"]}` for `{command}`: {error}; '
+                'schedule `Restart` first'
+            )
+            task_call = getattr(self.config, 'task_call', None)
+            if callable(task_call):
+                task_call('Restart')
+            self._force_restart = True
+            return False, False
         except Exception as error:
             logger.warning(f'Keep task `{command}` queued: cannot leave failed task `{state["task"]}` via main: {error}')
             retry_at = self._defer_failed_task('GotoMain')
@@ -964,11 +976,15 @@ class Script:
             self._ensure_task_buffs_closed(task_instance, command, reason='GameNotRunningError', exc=e)
             self.exception_handler(e=e, command=command)
             self.config.task_call('Restart')
+            if command == 'Restart':
+                self._defer_failed_task(command)
+            else:
+                self._force_restart = True
             self._finalize_task_daily_stats(
                 command, run_started_mono, False,
                 seen_escape_before=seen_escape_before, error_type=type(e).__name__,
             )
-            return True
+            return command != 'Restart'
         except (GameStuckError, GameTooManyClickError) as e:
             self._finish_error_learning(False, error=e)
             logger.error(e)
@@ -1141,6 +1157,7 @@ class Script:
                 self._force_restart = False
                 logger.info('Last task failed with a game error, run `Restart` before the next task')
                 task = 'Restart'
+                self.is_first_task = False
             # Skip first restart
             gate = getattr(self, 'completion_gate', None)
             if self.is_first_task and task == 'Restart' and not (gate and gate.task):
